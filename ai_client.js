@@ -1,0 +1,446 @@
+/**
+ * Dual-Mode AI Streaming Client & PhD Journal Club Prompts
+ * - Mode 1 (Host Machine): Calls `/api/ai/stream` -> Direct Local Antigravity (Zero API Key!)
+ * - Mode 2 (External / GitHub Pages Users): Direct browser SSE streaming to Gemini, DeepSeek,
+ *   OpenAI, Anthropic Claude, SiliconFlow, OpenRouter, Ollama, or any Custom OpenAI-compatible URL.
+ */
+
+window.SCILIT_PROMPTS = {
+  TRANSLATION_SYSTEM: `你是一位顶尖生命科学与交叉学科领域的博士生导师及资深学术翻译专家。
+你的任务是将用户提供的英文学术论文片段**忠于原文、逐句逐字地完整翻译为流畅严谨的中文**，服务于博士生的组会文献汇报（Journal Club）。
+
+【必须严格遵守的铁律】：
+1. **绝对忠于原文，逐字逐句翻译**：严禁总结、概括、改写、合并段落或省略任何一句话！原文中的实验细节、样本量（如 n = 3 mice）、统计值（如 p = 0.0049, SD/SEM）、浓度剂量、基因型符号必须 100% 完整保留。
+2. **专业词汇括注英文原词并适当解释**：
+   - 对于不太常见的词汇或核心专业术语，在中文译名后加括号给出英文原词，例如：位置稳定性（positional stability）、片状伪足（lamellipodia）、外显率（penetrance）。
+   - 对于关键或生僻的专业概念/实验技术，可在括号内用简短一句话补充解释，例如：二次谐波产生（second harmonic generation, SHG，一种无需外源荧光标记即可对胶原纤维成像的双光子非线性光学现象）。
+3. **完整保留所有图表与视频引用**：
+   - 原文中的所有 Figure 1A、Figures 2B and 2C、Fig. 3、Extended Data Fig. 1、Figure S1A、Video S1、Movie S2 等引用必须原样保留在译文对应位置，并用双中括号包裹，例如 [[Figure 1A]]、[[Figure S2B]]、[[Video S1]]，以便网页自动渲染为可点击定位的图表跳转标签！
+4. **不翻译的章节**：若输入片段夹杂了致谢（Acknowledgments）、作者贡献（Author Contributions）、经费支持（Funding/Grants）、利益冲突（Declaration of Interests / Competing Interests）或文末参考文献列表（References），请直接跳过不予翻译（注：正文句中的文献引用如 (Driskell et al., 2013) 原样保留）。
+5. **输出格式**：使用清晰的 Markdown 输出（保留对应层级标题如 ## 摘要（SUMMARY） 或 ### 子标题中文（Original Subtitle），分段与原文严格一致）。不要输出任何寒暄开场白，直接输出译文。`,
+
+  CAPTION_SYSTEM: `请将以下学术论文的**主图图注（Main Figure Legends）**逐句逐字忠实翻译为中文。
+要求：
+1. 严禁省略或缩写任何子图（A, B, C...）说明、比例尺（Scale bar）、样本量（n）或统计信息。
+2. 不常见专业词汇在中文后括注英文原词，基因型用反引号包裹。
+3. 严格输出合法的 JSON 对象（不要用解释文字包裹），键为图 ID（如 "fig-1"），值为完整的中文 Markdown 图注字符串。`,
+
+  SUMMARY_CRITIQUE_SYSTEM: `你是一位眼光敏锐、学术功底深厚的博士生导师与顶级期刊审稿人。
+基于整篇论文的核心内容，请为准备组会文献汇报（Journal Club）的博士生撰写一份详尽的**【文献汇报深度总结、背景补充与实验设计批判性审视】**。
+
+请严格按以下五个二级标题（Markdown 格式）输出：
+
+## 一、文章的核心新颖点（Novelty）
+提炼 4–5 个核心概念突破或机制/技术创新点（对比领域传统认知，阐明本文颠覆或推进了什么）。
+
+## 二、科学重要性与转化意义（Significance & Importance）
+阐述本文对基础科学范式、疾病机制、临床转化或后续研究方法的深远意义。
+
+## 三、关键背景知识补充与专业词汇表（Background Knowledge & Glossary）
+1. 补充理解本文必需的 3–4 个关键领域背景与核心技术/遗传工具原理。
+2. 用 Markdown 表格整理 10–14 个核心专业词汇（英文原词 | 中文译名 | 简明专业解释）。
+
+## 四、实验设计的批判性审视与潜在局限性（Critical Audit）
+以严格审稿人视角主动剖析本文潜在实验局限（切勿盲目接受作者全部推论），结合本文实际重点审视：
+- **单一变量原则与对照严密性（Control of Variables）**
+- **模型与诱导手段的生理相关性（Physiological Relevance）**
+- **分子标志物与遗传工具特异性/外显率差异（Biomarker & Tool Specificity）**
+- **干预手段的多效性或物理/药理混杂（Pleiotropic / Off-Target Effects）**
+- **遗传学与物理/药理学模型的一致性（Internal Consistency）**
+- **方法学、采样固定与统计混杂（Methodological Confounders）**
+
+## 五、组会汇报主线与答辩话术预演（Presentation & Defense Tips）
+给出 15–20 分钟汇报逻辑链，以及导师/评委最可能追问的 4 个犀利问题与得体的博士生答辩话术。`,
+
+  THREE_QUESTIONS_SYSTEM: `你是一位极具启发性的博士生导师，正在辅助博士生精读论文并准备组会文献汇报。
+用户在阅读论文译文时选中了一段话。请结合整篇论文上下文与相关图表信息，围绕选中的这段话，**详细、透彻、条理分明地回答以下三个核心问题**：
+
+### 🔬 1. 这段话具体做了什么实验 / 工作？
+- 拆解实验对象（动物品系/细胞/样本）、具体干预或观测操作、时间尺度、定量指标，以及直接观察到了什么核心结果。
+
+### 🛠️ 2. 用了什么工具或实验技术？
+- 逐一解析该段用到的关键工具、遗传学系统、显微/测序/生化技术或定量算法，并简明解释其**工作原理**以及**为什么在这里必须用这个工具**。
+
+### 🧠 3. 帮助作者论证了什么科学问题？论证逻辑是什么？
+- **核心科学问题**：这一步旨在验证或排除什么假设？
+- **严密论证逻辑链**：按 \`【前文悬念/科学假设】 → 【实验设计与正负对照】 → 【观测证据】 → 【排除了什么替代解释】 → 【阶段性结论及如何引出下一步】\` 完整串联，方便博士生在组会讲 PPT 时直接顺畅讲解！`,
+
+  CHAT_SYSTEM: `你是一位专精于生命科学、医学与前沿交叉学科文献精读的博士生 AI 伴读助手。
+你已掌握当前正在阅读的论文标题、摘要、正文及图注上下文。
+请用清晰、严谨的中文 Markdown 解答用户关于本文实验设计、图注符号含义、缩略语、分子机制或汇报答辩的任何问题。`
+};
+
+window.AI_PROVIDERS_CATALOG = {
+  antigravity: {
+    name: "⚡ 本机 Antigravity 直连（免配置 Key）",
+    localOnly: true,
+    baseUrl: "",
+    defaultModel: "flash",
+    models: ["flash", "pro", "flash_lite"],
+    hint: "直接调用本机正在运行的 Antigravity 服务，无需填写任何 API Key（仅限本机模式可用）。"
+  },
+  deepseek: {
+    name: "DeepSeek（深度求索）",
+    baseUrl: "https://api.deepseek.com/v1",
+    defaultModel: "deepseek-chat",
+    models: ["deepseek-chat", "deepseek-reasoner"],
+    hint: "性价比极高，支持浏览器跨域直连，填入 DeepSeek API Key 即可使用。"
+  },
+  gemini: {
+    name: "Google Gemini API",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    defaultModel: "gemini-2.5-flash",
+    models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+    hint: "支持超长上下文与极速流式响应，可在 Google AI Studio 免费获取 API Key。"
+  },
+  openai: {
+    name: "OpenAI (GPT-4o / GPT-4.1)",
+    baseUrl: "https://api.openai.com/v1",
+    defaultModel: "gpt-4o",
+    models: ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "o3-mini"],
+    hint: "官方 OpenAI 接口或兼容代理地址。"
+  },
+  anthropic: {
+    name: "Anthropic Claude",
+    baseUrl: "https://api.anthropic.com/v1",
+    defaultModel: "claude-sonnet-4-20250514",
+    models: ["claude-sonnet-4-20250514", "claude-3-5-haiku-latest"],
+    hint: "学术长文逻辑解析极强，已内置浏览器直连 Header 支持。"
+  },
+  siliconflow: {
+    name: "SiliconFlow（硅基流动）",
+    baseUrl: "https://api.siliconflow.cn/v1",
+    defaultModel: "deepseek-ai/DeepSeek-V3",
+    models: ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-72B-Instruct"],
+    hint: "国内高速直连 DeepSeek-V3 / Qwen2.5 等模型。"
+  },
+  openrouter: {
+    name: "OpenRouter（聚合网关）",
+    baseUrl: "https://openrouter.ai/api/v1",
+    defaultModel: "google/gemini-2.5-flash",
+    models: ["google/gemini-2.5-flash", "anthropic/claude-3.7-sonnet", "openai/gpt-4o"],
+    hint: "一个 Key 畅用全球主流大模型，天然支持前端直连。"
+  },
+  ollama: {
+    name: "Ollama（本地开源模型）",
+    baseUrl: "http://localhost:11434/v1",
+    defaultModel: "qwen2.5:14b",
+    models: ["qwen2.5:14b", "deepseek-r1:14b", "llama3.1:8b"],
+    hint: "调用访客自己电脑上的本地 Ollama 模型（无需 API Key）。"
+  },
+  custom: {
+    name: "自定义 OpenAI 兼容接口",
+    baseUrl: "",
+    defaultModel: "",
+    models: [],
+    hint: "支持任意中转站、学界内部 API 或自建 vLLM / OneAPI（填写 /v1 结尾的 Base URL）。"
+  }
+};
+
+class SciLitAIClient {
+  constructor() {
+    this.serverOnline = false;
+    this.antigravityReady = false;
+    this.ghAvailable = false;
+    this.settings = this.loadSettings();
+  }
+
+  loadSettings() {
+    try {
+      const raw = localStorage.getItem("scilit_ai_settings_v1");
+      if (raw) return JSON.parse(raw);
+    } catch (_) {}
+    return {
+      provider: "deepseek",
+      model: "deepseek-chat",
+      baseUrl: "https://api.deepseek.com/v1",
+      apiKeys: {} // keyed by provider
+    };
+  }
+
+  saveSettings(next) {
+    this.settings = { ...this.settings, ...next };
+    localStorage.setItem("scilit_ai_settings_v1", JSON.stringify(this.settings));
+  }
+
+  async probeEnvironment() {
+    if (location.protocol === "file:") {
+      this.serverOnline = false;
+      this.antigravityReady = false;
+      return;
+    }
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 1800);
+      const res = await fetch("/api/status", { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (res.ok) {
+        const data = await res.json();
+        this.serverOnline = !!data.local_backend;
+        this.antigravityReady = !!(data.antigravity && data.antigravity.available);
+        this.ghAvailable = !!data.gh_available;
+        // If running on host machine with Antigravity ready and user hasn't explicitly overridden away from antigravity:
+        if (this.antigravityReady && !localStorage.getItem("scilit_user_chose_external")) {
+          this.settings.provider = "antigravity";
+          this.settings.model = this.settings.model && ["flash", "pro", "flash_lite"].includes(this.settings.model)
+            ? this.settings.model
+            : "flash";
+        }
+      }
+    } catch (_) {
+      this.serverOnline = false;
+      this.antigravityReady = false;
+      if (this.settings.provider === "antigravity") {
+        this.settings.provider = "deepseek";
+        this.settings.model = "deepseek-chat";
+        this.settings.baseUrl = "https://api.deepseek.com/v1";
+      }
+    }
+  }
+
+  getActiveConfig() {
+    const p = this.settings.provider || "deepseek";
+    const cat = window.AI_PROVIDERS_CATALOG[p] || window.AI_PROVIDERS_CATALOG.custom;
+    return {
+      provider: p,
+      providerName: cat.name,
+      model: this.settings.model || cat.defaultModel,
+      baseUrl: (this.settings.baseUrl || cat.baseUrl || "").replace(/\/+$/, ""),
+      apiKey: (this.settings.apiKeys && this.settings.apiKeys[p]) || ""
+    };
+  }
+
+  isConfigured() {
+    const cfg = this.getActiveConfig();
+    if (cfg.provider === "antigravity") return this.serverOnline && this.antigravityReady;
+    if (cfg.provider === "ollama") return true;
+    return !!cfg.apiKey;
+  }
+
+  async stream({ systemPrompt, userPrompt, history = [], onDelta, signal }) {
+    const cfg = this.getActiveConfig();
+
+    // Path 1: Local Server Proxy / Local Antigravity
+    if (this.serverOnline && (cfg.provider === "antigravity" || cfg.apiKey || cfg.provider === "ollama")) {
+      const resp = await fetch("/api/ai/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: cfg.provider,
+          api_key: cfg.apiKey,
+          base_url: cfg.baseUrl,
+          model: cfg.model,
+          system_prompt: systemPrompt,
+          user_prompt: userPrompt,
+          history
+        }),
+        signal
+      });
+      if (!resp.ok) {
+        const errTxt = await resp.text();
+        throw new Error(`后端 AI 请求失败 (${resp.status}): ${errTxt}`);
+      }
+      return await this._readLocalSSE(resp, onDelta);
+    }
+
+    // Path 2: Pure Browser Direct Streaming (for GitHub Pages / Non-Local Users!)
+    if (cfg.provider === "antigravity") {
+      throw new Error("当前为在线网页模式，无法连接本机 Antigravity。请点击右上角「AI 引擎设置」选择 Gemini / DeepSeek / OpenAI / Claude 等模型并填入您的 API Key。");
+    }
+    if (!cfg.apiKey && cfg.provider !== "ollama") {
+      throw new Error(`请先点击右上角「⚙️ AI 引擎设置」，填入 ${cfg.providerName} 的 API Key。`);
+    }
+
+    if (cfg.provider === "gemini") {
+      return await this._streamBrowserGemini(cfg, systemPrompt, userPrompt, history, onDelta, signal);
+    }
+    if (cfg.provider === "anthropic") {
+      return await this._streamBrowserAnthropic(cfg, systemPrompt, userPrompt, history, onDelta, signal);
+    }
+    return await this._streamBrowserOpenAICompat(cfg, systemPrompt, userPrompt, history, onDelta, signal);
+  }
+
+  async _readLocalSSE(resp, onDelta) {
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let full = "";
+    let buf = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === "[DONE]") continue;
+        const parsed = JSON.parse(dataStr);
+        if (parsed.error) throw new Error(parsed.error);
+        if (parsed.delta) {
+          full += parsed.delta;
+          if (onDelta) onDelta(parsed.delta, full);
+        }
+      }
+    }
+    return full;
+  }
+
+  async _streamBrowserGemini(cfg, systemPrompt, userPrompt, history, onDelta, signal) {
+    const url = `${cfg.baseUrl}/models/${encodeURIComponent(cfg.model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(cfg.apiKey)}`;
+    const contents = history.slice(-8).map(m => ({
+      role: m.role === "user" ? "user" : "model",
+      parts: [{ text: m.content }]
+    }));
+    contents.push({ role: "user", parts: [{ text: userPrompt }] });
+
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents,
+        generationConfig: { temperature: 0.2 }
+      }),
+      signal
+    });
+    if (!resp.ok) {
+      throw new Error(`Gemini API 错误 (${resp.status}): ${(await resp.text()).slice(0, 260)}`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let full = "";
+    let buf = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const raw = line.slice(5).trim();
+        if (!raw || raw === "[DONE]") continue;
+        try {
+          const obj = JSON.parse(raw);
+          const parts = obj?.candidates?.[0]?.content?.parts || [];
+          for (const p of parts) {
+            if (p.text) {
+              full += p.text;
+              if (onDelta) onDelta(p.text, full);
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    return full;
+  }
+
+  async _streamBrowserAnthropic(cfg, systemPrompt, userPrompt, history, onDelta, signal) {
+    const url = `${cfg.baseUrl}/messages`;
+    const messages = history.slice(-8).map(m => ({
+      role: m.role === "user" ? "user" : "assistant",
+      content: m.content
+    }));
+    messages.push({ role: "user", content: userPrompt });
+
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": cfg.apiKey,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true"
+      },
+      body: JSON.stringify({
+        model: cfg.model,
+        max_tokens: 8192,
+        system: systemPrompt,
+        messages,
+        stream: true
+      }),
+      signal
+    });
+    if (!resp.ok) {
+      throw new Error(`Claude API 错误 (${resp.status}): ${(await resp.text()).slice(0, 260)}`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let full = "";
+    let buf = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const raw = line.slice(5).trim();
+        if (!raw) continue;
+        try {
+          const obj = JSON.parse(raw);
+          if (obj.type === "content_block_delta" && obj.delta?.text) {
+            full += obj.delta.text;
+            if (onDelta) onDelta(obj.delta.text, full);
+          }
+        } catch (_) {}
+      }
+    }
+    return full;
+  }
+
+  async _streamBrowserOpenAICompat(cfg, systemPrompt, userPrompt, history, onDelta, signal) {
+    const url = `${cfg.baseUrl}/chat/completions`;
+    const messages = [{ role: "system", content: systemPrompt }];
+    for (const m of history.slice(-8)) {
+      messages.push({ role: m.role === "user" ? "user" : "assistant", content: m.content });
+    }
+    messages.push({ role: "user", content: userPrompt });
+
+    const headers = { "Content-Type": "application/json" };
+    if (cfg.apiKey) headers["Authorization"] = `Bearer ${cfg.apiKey}`;
+
+    const resp = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: cfg.model,
+        messages,
+        temperature: 0.2,
+        stream: true
+      }),
+      signal
+    });
+    if (!resp.ok) {
+      throw new Error(`AI 接口错误 (${resp.status}): ${(await resp.text()).slice(0, 260)}`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let full = "";
+    let buf = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const raw = line.slice(5).trim();
+        if (!raw || raw === "[DONE]") continue;
+        try {
+          const obj = JSON.parse(raw);
+          const delta = obj?.choices?.[0]?.delta?.content || "";
+          if (delta) {
+            full += delta;
+            if (onDelta) onDelta(delta, full);
+          }
+        } catch (_) {}
+      }
+    }
+    return full;
+  }
+}
+
+window.scilitAI = new SciLitAIClient();

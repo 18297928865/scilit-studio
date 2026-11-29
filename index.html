@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SciLit Studio · 博士生文献精译、批注与 AI 组会汇报工作台</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <!-- Marked.js for clean Markdown rendering in translation & AI chat -->
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+</head>
+<body>
+  <!-- Global Full-Window Drag-and-Drop Overlay -->
+  <div id="global-drop-overlay" class="drop-overlay hidden">
+    <div class="drop-overlay-box">
+      <div class="drop-icon">📄✨</div>
+      <h2>松开鼠标，载入论文 PDF 与补充材料</h2>
+      <p>支持同时拖入：<strong>主论文 PDF</strong> + <strong>Supplementary PDF（可选）</strong> + <strong>Movie 视频文件 .mp4/.webm/.mov（可选）</strong></p>
+    </div>
+  </div>
+
+  <!-- Top App Bar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand" id="brand-home" title="返回 Zotero 文献库">
+        <span class="brand-logo">📚</span>
+        <div>
+          <div class="brand-title">SciLit Studio</div>
+          <div class="brand-sub">博士生文献逐字精译 · 批注 · AI 汇报工作台</div>
+        </div>
+      </div>
+
+      <div class="view-tabs">
+        <button id="tab-btn-library" class="view-tab active">🗂️ 文献管理库 (Zotero)</button>
+        <button id="tab-btn-reader" class="view-tab" disabled>📖 沉浸精读与 AI 伴读</button>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <button id="btn-open-upload" class="btn btn-primary">➕ 拖入/上传 PDF 自动精译</button>
+      <button id="btn-ai-status" class="ai-badge" title="点击切换或配置 AI 模型引擎">
+        <span class="dot" id="ai-status-dot"></span>
+        <span id="ai-status-label">正在检测 AI 引擎...</span>
+      </button>
+      <button id="btn-sync-github" class="btn btn-ghost hidden" title="将新增翻译与文献库同步推送到 GitHub Pages">🚀 同步 GitHub</button>
+      <button id="btn-open-settings" class="btn btn-ghost" title="AI 引擎与模型接入设置">⚙️ AI 设置</button>
+      <button id="btn-theme-toggle" class="btn btn-icon" title="切换深色/浅色主题">🌗</button>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- VIEW 1: ZOTERO-STYLE 3-PANE LITERATURE LIBRARY                        -->
+  <!-- ===================================================================== -->
+  <section id="view-library" class="workspace-view active">
+    <!-- Left Pane: Collections & Tags -->
+    <aside class="zotero-left">
+      <div class="pane-section-header">
+        <span>文献库视图</span>
+      </div>
+      <ul class="collection-list" id="builtin-collections">
+        <li class="collection-item active" data-col="__ALL__">
+          <span>📚 全部精译文献</span>
+          <span class="count-pill" id="count-all">0</span>
+        </li>
+        <li class="collection-item" data-col="__STARRED__">
+          <span>⭐ 星标重点文献</span>
+          <span class="count-pill" id="count-starred">0</span>
+        </li>
+      </ul>
+
+      <div class="pane-section-header">
+        <span>🗂️ 专题分类文件夹</span>
+        <button id="btn-add-collection" class="mini-btn" title="新建分类文件夹">＋</button>
+      </div>
+      <ul class="collection-list" id="custom-collections"></ul>
+
+      <div class="pane-section-header">
+        <span>🏷️ 标签筛选</span>
+        <button id="btn-clear-tag" class="mini-btn hidden">清除</button>
+      </div>
+      <div id="tag-cloud" class="tag-cloud"></div>
+    </aside>
+
+    <!-- Center Pane: Drag-Drop Zone + Search + Zotero Paper Table -->
+    <main class="zotero-center">
+      <!-- Quick Drag-Drop Bar -->
+      <div id="quick-dropzone" class="quick-dropzone">
+        <div class="qd-left">
+          <span class="qd-icon">📥</span>
+          <div>
+            <strong>拖拽 PDF 到此处即可开始全自动逐字精译</strong>
+            <div class="qd-sub">自动保留 Figure 引用并插图 · 专业词汇括注英文与释义 · 自动剔除致谢/作者贡献/利益冲突/参考文献 · 原版保留 Supplementary Fig &amp; Movie 图注</div>
+          </div>
+        </div>
+        <button id="btn-quick-select-files" class="btn btn-outline">选择文件上传</button>
+      </div>
+
+      <!-- Toolbar: Search & Sort -->
+      <div class="library-toolbar">
+        <div class="search-box">
+          <span>🔍</span>
+          <input type="text" id="library-search" placeholder="检索论文标题（中/英）、作者、期刊、年份、DOI 或标签..." />
+        </div>
+        <div class="toolbar-controls">
+          <select id="library-sort" class="select-sm">
+            <option value="added_desc">按添加时间（最新优先）</option>
+            <option value="year_desc">按发表年份（最新优先）</option>
+            <option value="journal_asc">按期刊名称排序</option>
+            <option value="title_asc">按标题字母排序</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Zotero Table -->
+      <div class="zotero-table-wrap">
+        <table class="zotero-table">
+          <thead>
+            <tr>
+              <th style="width:36px">★</th>
+              <th>论文标题（中文精译 / 英文原题）</th>
+              <th style="width:180px">作者</th>
+              <th style="width:115px">期刊</th>
+              <th style="width:66px">年份</th>
+              <th style="width:120px">图表 / 补充</th>
+              <th style="width:74px">批注</th>
+              <th style="width:105px">操作</th>
+            </tr>
+          </thead>
+          <tbody id="zotero-tbody"></tbody>
+        </table>
+        <div id="library-empty-state" class="empty-state hidden">
+          <p>当前筛选条件下暂无文献，快拖入一篇 PDF 试试吧！</p>
+        </div>
+      </div>
+    </main>
+
+    <!-- Right Pane: Zotero Item Inspector -->
+    <aside class="zotero-right" id="zotero-inspector">
+      <div id="inspector-empty" class="inspector-empty">
+        <div style="font-size:2rem;margin-bottom:8px;">📑</div>
+        <p>在左侧列表中单击任意文献查看元数据详情，<strong>双击</strong>直接进入沉浸精读与批注页。</p>
+      </div>
+
+      <div id="inspector-content" class="inspector-content hidden">
+        <div class="inspector-actions">
+          <button id="insp-btn-read" class="btn btn-primary btn-block">📖 打开精读、批注与 AI 伴读</button>
+          <div class="inspector-btn-row">
+            <button id="insp-btn-export-html" class="btn btn-outline btn-sm" title="下载包含全部插图与批注的单文件网页">💾 导出独立网页</button>
+            <a id="insp-btn-github-url" href="#" target="_blank" rel="noopener" class="btn btn-outline btn-sm hidden">🌐 已发布网页</a>
+            <button id="insp-btn-delete" class="btn btn-danger-ghost btn-sm" title="从文献库删除">🗑️ 删除</button>
+          </div>
+        </div>
+
+        <div class="insp-section">
+          <label>中文标题</label>
+          <input type="text" id="insp-title-zh" class="insp-input" />
+          <label>英文原题</label>
+          <div id="insp-title-en" class="insp-readonly"></div>
+          <div class="insp-row-2">
+            <div>
+              <label>期刊</label>
+              <input type="text" id="insp-journal" class="insp-input" />
+            </div>
+            <div>
+              <label>年份</label>
+              <input type="text" id="insp-year" class="insp-input" />
+            </div>
+          </div>
+          <label>作者</label>
+          <input type="text" id="insp-authors" class="insp-input" />
+          <label>DOI</label>
+          <div class="insp-doi-row">
+            <input type="text" id="insp-doi" class="insp-input" placeholder="10.xxxx/xxxxx" />
+            <a id="insp-doi-link" href="#" target="_blank" rel="noopener" class="mini-link hidden">跳转原文 ↗</a>
+          </div>
+          <label>所属分类文件夹</label>
+          <input type="text" id="insp-collection" class="insp-input" list="collection-datalist" placeholder="例如：皮肤与干细胞稳态" />
+          <datalist id="collection-datalist"></datalist>
+          <label>标签（英文逗号分隔）</label>
+          <input type="text" id="insp-tags" class="insp-input" placeholder="活体成像, 成纤维细胞, Cell" />
+          <button id="insp-btn-save-meta" class="btn btn-outline btn-sm" style="margin-top:8px;width:100%">✓ 保存元数据修改</button>
+        </div>
+
+        <div class="insp-section">
+          <label>内容预览</label>
+          <div id="insp-summary" class="insp-summary-box"></div>
+        </div>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- VIEW 2: INTERACTIVE READER + ARBITRARY ANNOTATIONS + AI COPILOT       -->
+  <!-- ===================================================================== -->
+  <section id="view-reader" class="workspace-view">
+    <!-- Left Reader TOC -->
+    <aside class="reader-toc-pane" id="reader-toc-pane">
+      <div class="reader-toc-header">
+        <button id="btn-back-library" class="btn btn-outline btn-sm">← 返回文献库</button>
+        <button id="btn-export-current-html" class="btn btn-ghost btn-sm" title="导出独立 HTML 网页（可发给同门或传 GitHub）">💾 导出网页</button>
+      </div>
+      <div class="toc-title-label">章节与图表导航</div>
+      <ul id="reader-toc-list" class="reader-toc-list"></ul>
+    </aside>
+
+    <!-- Center Paper Reader Canvas -->
+    <main class="reader-main" id="reader-scroll-container">
+      <div class="reader-hint-bar">
+        <span>💡 <strong>精读技巧：</strong>鼠标划选任意文字即可<strong>多色高亮 / 写批注 / 一键 AI 三连问精读</strong>；按住 <code>Alt</code> 点击任意论文插图可在<strong>图片任意坐标打点批注</strong>（普通点击放大看高清原图）。</span>
+        <button id="btn-toggle-pin-mode" class="btn btn-outline btn-xs">📌 开启图上点击批注模式：关</button>
+      </div>
+
+      <article id="reader-article" class="reader-article"></article>
+    </main>
+
+    <!-- Right AI Copilot & Annotations Drawer -->
+    <aside class="reader-right-pane" id="reader-right-pane">
+      <div class="assistant-tabs">
+        <button class="assistant-tab active" data-tab="copilot">🤖 AI 伴读导师</button>
+        <button class="assistant-tab" data-tab="annotations">📝 本文批注 <span id="reader-ann-badge" class="count-pill">0</span></button>
+      </div>
+
+      <!-- Tab 1: AI Copilot Chat -->
+      <div id="pane-copilot" class="assistant-body active">
+        <div class="copilot-quick-prompts">
+          <button class="chip-btn" data-quick="请帮我梳理这篇文献 15 分钟组会汇报（Journal Club）的 PPT 核心逻辑提纲与每张图串讲重点。">🎤 15分钟汇报提纲</button>
+          <button class="chip-btn" data-quick="如果我是组会汇报人，导师和师兄师姐最可能针对这篇论文的实验设计、对照或结论提出哪 4 个最犀利的问题？我该如何专业回答？">🔥 模拟导师提问</button>
+          <button class="chip-btn" data-quick="请汇总解析本文使用的所有关键实验模型、基因型工具与核心技术原理。">🛠️ 核心工具箱解析</button>
+        </div>
+
+        <div id="copilot-messages" class="copilot-messages">
+          <div class="chat-welcome">
+            <strong>👋 你好！我是当前文献的专属 AI 伴读导师。</strong>
+            <p>你可以：</p>
+            <ul>
+              <li>在左侧正文中<strong>划选任意一段话</strong>，点击悬浮栏的 <strong>「✨ AI 精读三连问」</strong>，我会详细拆解该段的<em>实验内容、技术工具与论证逻辑</em>；</li>
+              <li>或者直接在下方输入框询问任何缩略语、某张子图（如 <code>Figure 4C</code>）的细节或背景疑问！</li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- Quoted Passage Preview Box -->
+        <div id="copilot-quote-bar" class="copilot-quote-bar hidden">
+          <div class="cq-header">
+            <span>📌 针对选中段落提问：</span>
+            <button id="btn-clear-quote" class="mini-btn">✕</button>
+          </div>
+          <div id="copilot-quote-text" class="cq-text"></div>
+        </div>
+
+        <div class="copilot-input-area">
+          <textarea id="copilot-input" rows="2" placeholder="随时向 AI 提问本文任何细节（Enter 发送，Shift+Enter 换行）..."></textarea>
+          <button id="btn-send-chat" class="btn btn-primary">发送</button>
+        </div>
+      </div>
+
+      <!-- Tab 2: Annotations List -->
+      <div id="pane-annotations" class="assistant-body">
+        <div class="ann-toolbar">
+          <span class="text-muted" style="font-size:0.82rem;">点击任意条目可平滑定位至原文或图上标点</span>
+          <button id="btn-export-notes-md" class="btn btn-outline btn-xs">📥 导出 Markdown</button>
+        </div>
+        <div id="annotations-list" class="annotations-list"></div>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- FLOATING SELECTION TOOLBAR (Highlight / Note / 3-Question AI)         -->
+  <!-- ===================================================================== -->
+  <div id="selection-toolbar" class="selection-toolbar hidden">
+    <div class="hl-swatches" title="一键高亮标记">
+      <button class="swatch swatch-yellow" data-color="yellow" title="琥珀黄高亮"></button>
+      <button class="swatch swatch-green" data-color="green" title="翡翠绿高亮"></button>
+      <button class="swatch swatch-blue" data-color="blue" title="天空蓝高亮"></button>
+      <button class="swatch swatch-pink" data-color="pink" title="珊瑚粉高亮"></button>
+    </div>
+    <span class="tb-sep"></span>
+    <button id="sel-btn-note" class="tb-btn">📝 添加批注</button>
+    <button id="sel-btn-three-q" class="tb-btn tb-btn-accent">✨ AI 精读三连问</button>
+    <button id="sel-btn-ask" class="tb-btn">💬 引用提问</button>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 1: UPLOAD & AUTO-TRANSLATION WORKBENCH                          -->
+  <!-- ===================================================================== -->
+  <div id="modal-upload" class="modal-backdrop hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h3>📄 上传论文 PDF 与补充材料 · 全自动逐字精译</h3>
+        <button class="modal-close" data-close="modal-upload">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="upload-stage-form">
+          <div id="modal-drop-area" class="modal-drop-area">
+            <input type="file" id="file-input-multi" multiple accept=".pdf,.mp4,.webm,.mov,.avi,.m4v" class="hidden" />
+            <div style="font-size:2.2rem;margin-bottom:6px;">📑 + 🎬</div>
+            <p><strong>将文件拖放到此处，或 <span class="link-like" id="trigger-file-select">点击选择文件</span></strong></p>
+            <p class="text-muted" style="font-size:0.84rem;">
+              支持一次选入：<strong>1 份主论文 PDF（必选）</strong> + <strong>多份 Supplementary PDF（可选）</strong> + <strong>多份 Supplementary Movie 视频文件（可选）</strong>
+            </p>
+          </div>
+
+          <div id="staged-files-list" class="staged-files-list"></div>
+
+          <div class="form-row-2" style="margin-top:14px;">
+            <div>
+              <label>归入专题分类文件夹</label>
+              <input type="text" id="upload-collection-input" class="insp-input" list="collection-datalist" value="组会待汇报" />
+            </div>
+            <div>
+              <label>自定义标签（逗号分隔）</label>
+              <input type="text" id="upload-tags-input" class="insp-input" placeholder="例如：活体成像, 组会精读" />
+            </div>
+          </div>
+
+          <div class="upload-rules-summary">
+            <strong>✅ 已内置您的博士生文献汇报专属规则：</strong>
+            <ul>
+              <li>除参考文献、致谢、作者贡献、经费与利益冲突自动剔除外，其余<strong>正文与主图图注忠于原文逐字精译，绝不删改或缩写</strong>；</li>
+              <li>专业/生僻词汇自动采用 <code>中文（English term，简明释义）</code> 格式，保留全部 <code>Figure</code> 引用并嵌入高清原图；</li>
+              <li><strong>Supplementary Figures &amp; Movies</strong> 自动提取高清图/视频播放器放入文末专属章节，<strong>不翻译，完整保留原版英文图注</strong>；</li>
+              <li>翻译完成后自动附加：<strong>核心新颖点、科学重要性、领域背景补充、实验设计批判性审视（六大维度）与组会答辩话术</strong>。</li>
+            </ul>
+          </div>
+
+          <div class="modal-footer">
+            <button class="btn btn-ghost" data-close="modal-upload">取消</button>
+            <button id="btn-start-translation" class="btn btn-primary" disabled>⚡ 开始全自动解析与逐字精译</button>
+          </div>
+        </div>
+
+        <!-- Live Progress View during Translation -->
+        <div id="upload-progress-view" class="hidden">
+          <div class="progress-status-row">
+            <strong id="trans-step-title">正在解析 PDF 结构与高清裁切插图...</strong>
+            <span id="trans-step-pct">5%</span>
+          </div>
+          <div class="progress-bar-track">
+            <div id="trans-progress-fill" class="progress-bar-fill" style="width:5%"></div>
+          </div>
+          <div id="trans-log-stream" class="trans-log-stream"></div>
+          <div class="modal-footer">
+            <button id="btn-cancel-translation" class="btn btn-danger-ghost">中止任务</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 2: AI PROVIDER & MODEL SETTINGS (Antigravity + External BYOK)   -->
+  <!-- ===================================================================== -->
+  <div id="modal-settings" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>⚙️ AI 引擎接入设置（支持本机 Antigravity 与多模型自选）</h3>
+        <button class="modal-close" data-close="modal-settings">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="local-agy-banner" class="agy-banner hidden"></div>
+
+        <label>选择 AI 服务商 / 引擎</label>
+        <select id="setting-provider" class="insp-input"></select>
+        <p id="setting-provider-hint" class="text-muted" style="font-size:0.83rem;margin:6px 0 14px;"></p>
+
+        <div id="setting-external-fields">
+          <label>API Key <span class="text-muted">（仅加密保存在您本地浏览器 localStorage 中，绝不上传第三方）</span></label>
+          <input type="password" id="setting-apikey" class="insp-input" placeholder="sk-... 或 AIza..." />
+
+          <label style="margin-top:10px;">API Base URL</label>
+          <input type="text" id="setting-baseurl" class="insp-input" placeholder="https://api.deepseek.com/v1" />
+        </div>
+
+        <label style="margin-top:10px;">模型名称（可从预设选择或直接输入任意模型 ID）</label>
+        <input type="text" id="setting-model" class="insp-input" list="model-datalist" />
+        <datalist id="model-datalist"></datalist>
+
+        <div class="modal-footer" style="margin-top:18px;">
+          <button id="btn-test-ai" class="btn btn-outline">🔌 测试连通性</button>
+          <button id="btn-save-settings" class="btn btn-primary">保存设置</button>
+        </div>
+        <div id="setting-test-result" style="margin-top:10px;font-size:0.85rem;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 3: ANNOTATION EDITOR POPUP                                      -->
+  <!-- ===================================================================== -->
+  <div id="modal-note" class="modal-backdrop hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3 id="note-modal-title">📝 添加文献批注</h3>
+        <button class="modal-close" data-close="modal-note">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="note-quote-preview" class="note-quote-preview"></div>
+        <label>批注内容 / 组会思考笔记</label>
+        <textarea id="note-textarea" rows="4" class="insp-input" placeholder="写下你的批注、实验疑问或组会串讲要点..."></textarea>
+        <div class="modal-footer" style="margin-top:14px;">
+          <button class="btn btn-ghost" data-close="modal-note">取消</button>
+          <button id="btn-save-note" class="btn btn-primary">保存批注</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- LIGHTBOX FOR HIGH-RES FIGURE INSPECTION                               -->
+  <!-- ===================================================================== -->
+  <div id="lightbox" class="lightbox hidden">
+    <img id="lightbox-img" src="" alt="高清原图预览" />
+    <div class="lightbox-hint">点击空白处或按 ESC 关闭 · 滚轮缩放查看显微细节</div>
+  </div>
+
+  <script src="./ai_client.js"></script>
+  <script src="./pdf_client_parser.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,341 @@
+"""
+FastAPI Backend for SciLit Studio (博士生文献精译与汇报工作台)
+- Serves the Zotero-style web app & static library assets
+- High-DPI PDF parsing + Figure/Supplementary/Movie extraction via PyMuPDF
+- Direct Local Antigravity AI Bridge (zero API key on host machine!) + Multi-provider proxy
+- Persistent Zotero library, arbitrary text/figure annotations, per-paper AI chat history,
+  and one-click GitHub Pages synchronization.
+"""
+
+import os
+import re
+import json
+import uuid
+import shutil
+import subprocess
+from datetime import datetime, timezone
+from typing import Optional
+
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Body
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse, FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from backend.pdf_parser import parse_paper_pdf
+from backend.ai_providers import (
+    PROVIDER_DEFAULTS,
+    get_antigravity_connection_info,
+    stream_via_local_antigravity,
+    stream_via_external_provider,
+)
+from backend.seed_importer import build_seed_library
+
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+LIBRARY_DIR = os.path.join(ROOT_DIR, "library")
+CATALOG_PATH = os.path.join(LIBRARY_DIR, "catalog.json")
+RUNTIME_FILE = os.path.join(ROOT_DIR, ".agy_runtime.json")
+
+os.makedirs(LIBRARY_DIR, exist_ok=True)
+
+
+def _persist_antigravity_env():
+    addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "")
+    tok = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
+    app_data = os.environ.get("ANTIGRAVITY_APP_DATA_DIR", "")
+    if addr and tok:
+        try:
+            with open(RUNTIME_FILE, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "ls_address": addr,
+                        "csrf_token": tok,
+                        "app_data_dir": app_data or os.path.expanduser("~/.gemini/antigravity"),
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    },
+                    f,
+                )
+        except Exception:
+            pass
+
+
+_persist_antigravity_env()
+if not os.path.exists(CATALOG_PATH):
+    try:
+        build_seed_library(ROOT_DIR)
+    except Exception as e:
+        print("Seed import warning:", e)
+
+app = FastAPI(title="SciLit Studio API", version="1.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def _rebuild_catalog() -> list[dict]:
+    entries = []
+    if os.path.isdir(LIBRARY_DIR):
+        for name in sorted(os.listdir(LIBRARY_DIR)):
+            pdir = os.path.join(LIBRARY_DIR, name)
+            pjson = os.path.join(pdir, "paper.json")
+            if os.path.isdir(pdir) and os.path.exists(pjson):
+                try:
+                    with open(pjson, "r", encoding="utf-8") as f:
+                        pdata = json.load(f)
+                    ann_file = os.path.join(pdir, "annotations.json")
+                    ann_count = 0
+                    if os.path.exists(ann_file):
+                        with open(ann_file, "r", encoding="utf-8") as af:
+                            ann_count = len(json.load(af))
+                    slim = {
+                        k: v
+                        for k, v in pdata.items()
+                        if k not in ("rendered_html", "ai_context", "raw_parsed")
+                    }
+                    slim["annotation_count"] = ann_count
+                    slim["data_url"] = f"library/{name}/paper.json"
+                    entries.append(slim)
+                except Exception:
+                    pass
+    entries.sort(key=lambda x: x.get("added_at", ""), reverse=True)
+    with open(CATALOG_PATH, "w", encoding="utf-8") as cf:
+        json.dump(entries, cf, ensure_ascii=False, indent=2)
+    return entries
+
+
+@app.get("/api/status")
+async def api_status():
+    agy = get_antigravity_connection_info(RUNTIME_FILE)
+    gh_ok = shutil.which("gh") is not None
+    return {
+        "local_backend": True,
+        "antigravity": {
+            "available": agy.get("available", False),
+            "mode": agy.get("mode", ""),
+            "reason": agy.get("reason", ""),
+        },
+        "providers": PROVIDER_DEFAULTS,
+        "gh_available": gh_ok,
+    }
+
+
+@app.get("/api/library")
+async def api_list_library():
+    return {"papers": _rebuild_catalog()}
+
+
+@app.get("/api/library/{paper_id}")
+async def api_get_paper(paper_id: str):
+    pdir = os.path.join(LIBRARY_DIR, paper_id)
+    pjson = os.path.join(pdir, "paper.json")
+    if not os.path.exists(pjson):
+        raise HTTPException(status_code=404, detail="文献不存在")
+    with open(pjson, "r", encoding="utf-8") as f:
+        pdata = json.load(f)
+    ann_path = os.path.join(pdir, "annotations.json")
+    annotations = []
+    if os.path.exists(ann_path):
+        with open(ann_path, "r", encoding="utf-8") as af:
+            annotations = json.load(af)
+    chat_path = os.path.join(pdir, "chat_history.json")
+    chat_history = []
+    if os.path.exists(chat_path):
+        with open(chat_path, "r", encoding="utf-8") as cf:
+            chat_history = json.load(cf)
+    return {
+        "paper": pdata,
+        "annotations": annotations,
+        "chat_history": chat_history,
+    }
+
+
+@app.post("/api/upload-and-parse")
+async def api_upload_and_parse(
+    main_pdf: UploadFile = File(...),
+    supp_pdfs: list[UploadFile] = File(default=[]),
+    movies: list[UploadFile] = File(default=[]),
+):
+    slug_base = re.sub(r"[^a-zA-Z0-9]+", "-", os.path.splitext(main_pdf.filename or "paper")[0]).strip("-").lower()[:36]
+    paper_id = f"{slug_base or 'paper'}-{uuid.uuid4().hex[:6]}"
+    pdir = os.path.join(LIBRARY_DIR, paper_id)
+    os.makedirs(pdir, exist_ok=True)
+
+    main_pdf_path = os.path.join(pdir, "source.pdf")
+    with open(main_pdf_path, "wb") as f:
+        f.write(await main_pdf.read())
+
+    supp_paths = []
+    if supp_pdfs:
+        sdir = os.path.join(pdir, "supp_pdfs")
+        os.makedirs(sdir, exist_ok=True)
+        for sp in supp_pdfs:
+            if not sp.filename:
+                continue
+            sp_dest = os.path.join(sdir, sp.filename)
+            with open(sp_dest, "wb") as sf:
+                sf.write(await sp.read())
+            supp_paths.append(sp_dest)
+
+    movie_records = []
+    if movies:
+        mdir = os.path.join(pdir, "movies")
+        os.makedirs(mdir, exist_ok=True)
+        for mv in movies:
+            if not mv.filename:
+                continue
+            safe_mname = re.sub(r"[^\w\.\-]+", "_", mv.filename)
+            mv_dest = os.path.join(mdir, safe_mname)
+            with open(mv_dest, "wb") as mf:
+                mf.write(await mv.read())
+            movie_records.append({
+                "filename": mv.filename,
+                "rel_path": f"library/{paper_id}/movies/{safe_mname}",
+            })
+
+    parsed = parse_paper_pdf(
+        pdf_path=main_pdf_path,
+        output_dir=pdir,
+        supp_pdf_paths=supp_paths,
+        movie_files=movie_records,
+    )
+
+    # Prefix relative image paths with `library/{paper_id}/`
+    if parsed.get("graphical_abstract") and parsed["graphical_abstract"].get("image"):
+        parsed["graphical_abstract"]["image"] = f"library/{paper_id}/{parsed['graphical_abstract']['image']}"
+    for fig in parsed.get("main_figures", []):
+        if fig.get("image"):
+            fig["image"] = f"library/{paper_id}/{fig['image']}"
+    for sfig in parsed.get("supp_figures", []):
+        if sfig.get("image"):
+            sfig["image"] = f"library/{paper_id}/{sfig['image']}"
+
+    with open(os.path.join(pdir, "parsed_raw.json"), "w", encoding="utf-8") as rf:
+        json.dump(parsed, rf, ensure_ascii=False, indent=2)
+
+    return {"paper_id": paper_id, "parsed": parsed}
+
+
+@app.post("/api/ai/stream")
+async def api_ai_stream(payload: dict = Body(...)):
+    provider = payload.get("provider", "antigravity")
+    api_key = payload.get("api_key", "")
+    base_url = payload.get("base_url", "")
+    model = payload.get("model", "")
+    system_prompt = payload.get("system_prompt", "")
+    user_prompt = payload.get("user_prompt", "")
+    history = payload.get("history", [])
+
+    async def event_gen():
+        try:
+            if provider == "antigravity":
+                gen = stream_via_local_antigravity(
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    model=model or "flash",
+                    history=history,
+                    runtime_file=RUNTIME_FILE,
+                )
+            else:
+                gen = stream_via_external_provider(
+                    provider=provider,
+                    api_key=api_key,
+                    base_url=base_url,
+                    model=model,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    history=history,
+                )
+            async for chunk in gen:
+                yield f"data: {json.dumps({'delta': chunk}, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+        except Exception as e:
+            yield f"data: {json.dumps({'error': str(e)}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+
+@app.post("/api/library/{paper_id}/save")
+async def api_save_paper(paper_id: str, payload: dict = Body(...)):
+    pdir = os.path.join(LIBRARY_DIR, paper_id)
+    os.makedirs(pdir, exist_ok=True)
+    payload["id"] = paper_id
+    if not payload.get("added_at"):
+        payload["added_at"] = datetime.now(timezone.utc).isoformat()
+    with open(os.path.join(pdir, "paper.json"), "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    catalog = _rebuild_catalog()
+    return {"ok": True, "paper_id": paper_id, "catalog_count": len(catalog)}
+
+
+@app.put("/api/library/{paper_id}/meta")
+async def api_update_meta(paper_id: str, updates: dict = Body(...)):
+    pdir = os.path.join(LIBRARY_DIR, paper_id)
+    pjson = os.path.join(pdir, "paper.json")
+    if not os.path.exists(pjson):
+        raise HTTPException(status_code=404, detail="文献不存在")
+    with open(pjson, "r", encoding="utf-8") as f:
+        pdata = json.load(f)
+    for k in ("title_zh", "title_en", "authors", "journal", "year", "doi", "collection", "tags", "starred"):
+        if k in updates:
+            pdata[k] = updates[k]
+    with open(pjson, "w", encoding="utf-8") as f:
+        json.dump(pdata, f, ensure_ascii=False, indent=2)
+    _rebuild_catalog()
+    return {"ok": True, "paper": pdata}
+
+
+@app.delete("/api/library/{paper_id}")
+async def api_delete_paper(paper_id: str):
+    pdir = os.path.join(LIBRARY_DIR, paper_id)
+    if os.path.isdir(pdir):
+        shutil.rmtree(pdir, ignore_errors=True)
+    _rebuild_catalog()
+    return {"ok": True}
+
+
+@app.post("/api/library/{paper_id}/annotations")
+async def api_save_annotations(paper_id: str, payload: dict = Body(...)):
+    pdir = os.path.join(LIBRARY_DIR, paper_id)
+    os.makedirs(pdir, exist_ok=True)
+    anns = payload.get("annotations", [])
+    with open(os.path.join(pdir, "annotations.json"), "w", encoding="utf-8") as f:
+        json.dump(anns, f, ensure_ascii=False, indent=2)
+    _rebuild_catalog()
+    return {"ok": True, "count": len(anns)}
+
+
+@app.post("/api/library/{paper_id}/chat-history")
+async def api_save_chat_history(paper_id: str, payload: dict = Body(...)):
+    pdir = os.path.join(LIBRARY_DIR, paper_id)
+    os.makedirs(pdir, exist_ok=True)
+    hist = payload.get("chat_history", [])
+    with open(os.path.join(pdir, "chat_history.json"), "w", encoding="utf-8") as f:
+        json.dump(hist, f, ensure_ascii=False, indent=2)
+    return {"ok": True}
+
+
+@app.post("/api/sync-github")
+async def api_sync_github(payload: dict = Body(default={})):
+    msg = payload.get("commit_message") or f"Sync translated papers ({datetime.now().strftime('%Y-%m-%d %H:%M')})"
+    _rebuild_catalog()
+    try:
+        subprocess.run(["git", "add", "."], cwd=ROOT_DIR, check=True, capture_output=True, text=True)
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT_DIR, capture_output=True, text=True)
+        if status.stdout.strip():
+            subprocess.run(["git", "commit", "-m", msg], cwd=ROOT_DIR, check=True, capture_output=True, text=True)
+        push = subprocess.run(["git", "push", "origin", "main"], cwd=ROOT_DIR, check=True, capture_output=True, text=True)
+        remote = subprocess.run(["git", "remote", "get-url", "origin"], cwd=ROOT_DIR, capture_output=True, text=True).stdout.strip()
+        return {"ok": True, "remote": remote, "output": push.stdout or "已同步至 GitHub"}
+    except subprocess.CalledProcessError as e:
+        raise HTTPException(status_code=500, detail=f"Git 同步失败: {e.stderr or e.stdout}")
+
+
+# Mount static root last so `/api/*` routes take precedence
+app.mount("/", StaticFiles(directory=ROOT_DIR, html=True), name="static")
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("server:app", host="127.0.0.1", port=8765, reload=False)

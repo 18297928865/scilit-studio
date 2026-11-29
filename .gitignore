@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.agy_runtime.json
+_test_parse/
+library/*/source.pdf
+library/*/supp_pdfs/
