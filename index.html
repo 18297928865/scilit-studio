@@ -36,7 +36,8 @@
     </div>
 
     <div class="topbar-right">
-      <button id="btn-open-upload" class="btn btn-primary">➕ 拖入/上传 PDF 自动精译</button>
+      <button id="btn-open-doi-search" class="btn btn-outline">🔍 按标题 / DOI 添加</button>
+      <button id="btn-open-upload" class="btn btn-primary">📥 拖入/上传 PDF 入库</button>
       <button id="btn-profile-switch" class="btn btn-outline btn-sm" title="多用户本地隔离：每个人拥有独立的文献库、批注与 API Key，互不可见">
         🔒 空间：<span id="active-profile-name">默认个人空间</span>
       </button>
@@ -89,11 +90,14 @@
         <div class="qd-left">
           <span class="qd-icon">📥</span>
           <div>
-            <strong>拖拽 PDF 到此处即可开始全自动逐字精译</strong>
-            <div class="qd-sub">自动保留 Figure 引用并插图 · 专业词汇括注英文与释义 · 自动剔除致谢/作者贡献/利益冲突/参考文献 · 原版保留 Supplementary Fig &amp; Movie 图注</div>
+            <strong>拖拽 PDF 到此处即刻入库（提取英文原文、元数据与高清插图，无需等待立即翻译）</strong>
+            <div class="qd-sub">入库后可随时阅读英文原文、做批注或与 AI 对话；也可点击「🔍 按标题/DOI 添加」直接检索元数据，需要中文时再点击「开始全文翻译」</div>
           </div>
         </div>
-        <button id="btn-quick-select-files" class="btn btn-outline">选择文件上传</button>
+        <div style="display:flex;gap:8px;">
+          <button id="btn-quick-doi" class="btn btn-outline">🔍 标题 / DOI 检索添加</button>
+          <button id="btn-quick-select-files" class="btn btn-primary">📂 选择 PDF 入库</button>
+        </div>
       </div>
 
       <!-- Toolbar: Search & Sort -->
@@ -149,8 +153,12 @@
 
       <div id="inspector-content" class="inspector-content hidden">
         <div class="inspector-actions">
-          <button id="insp-btn-read" class="btn btn-primary btn-block">📖 打开精读、批注与 AI 伴读</button>
+          <button id="insp-btn-read" class="btn btn-primary btn-block">📖 打开阅读、批注与 AI 伴读</button>
+          <button id="insp-btn-translate-now" class="btn btn-accent-outline btn-block hidden">🌐 需要翻译：点击开始全文逐字精译</button>
           <div class="inspector-btn-row">
+            <input type="file" id="insp-attach-pdf-input" accept=".pdf" class="hidden" />
+            <button id="insp-btn-attach-pdf" class="btn btn-outline btn-sm" title="为通过 DOI/标题添加的文献挂载或更新本地全文 PDF">📎 挂载 PDF</button>
+            <button id="insp-btn-fetch-meta" class="btn btn-outline btn-sm" title="根据 DOI 或标题自动检索补全作者、期刊、年份等元数据">🔄 检索元数据</button>
             <button id="insp-btn-recheck" class="btn btn-outline btn-sm" title="自检并修复漏译段落或显示不全的插图">🔍 Recheck 修复</button>
             <button id="insp-btn-export-html" class="btn btn-outline btn-sm" title="下载包含全部插图与批注的单文件网页">💾 导出独立网页</button>
             <button id="insp-btn-publish-single" class="btn btn-outline btn-sm hidden" title="仅将这一篇译文（不含私人批注与聊天记录）发布为独立的 GitHub Pages 网页">🚀 单篇发 GitHub</button>
@@ -214,9 +222,30 @@
 
     <!-- Center Paper Reader Canvas -->
     <main class="reader-main" id="reader-scroll-container">
+      <!-- Language Switcher + On-Demand Translation Bar -->
+      <div class="reader-top-controls">
+        <div class="lang-segmented" id="reader-lang-switch">
+          <button class="lang-seg-btn active" data-lang="zh">🇨🇳 中文</button>
+          <button class="lang-seg-btn" data-lang="en">🇬🇧 英文 (Original)</button>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button id="btn-reader-translate-now" class="btn btn-primary btn-sm hidden">🌐 需要全文翻译（启动 AI 逐字精译）</button>
+          <button id="btn-toggle-pin-mode" class="btn btn-outline btn-xs">📌 图上打点批注：关</button>
+        </div>
+      </div>
+
       <div class="reader-hint-bar">
-        <span>💡 <strong>精读与修复技巧：</strong>划选任意文字可<strong>高亮 / 批注 / AI 三连问</strong>；若发现某段译文不全或某张图裁切缺失，可点击章节右上角<strong>「🔄 重译本节」</strong>、图注旁<strong>「✂️ 修复此图」</strong>或左侧<strong>「🔍 Recheck 修复」</strong>一键巡检补全！</span>
-        <button id="btn-toggle-pin-mode" class="btn btn-outline btn-xs">📌 图上打点批注：关</button>
+        <span>💡 <strong>精读与修复技巧：</strong>在中/英文下均可划选文字<strong>高亮 / 批注 / AI 三连问</strong>；按住 <code>Alt</code> 点击插图可打点批注；若发现漏译或图片显示不全，点击<strong>「🔍 Recheck 修复」</strong>一键补全。</span>
+      </div>
+
+      <!-- Blank State Banner when user switches to 中文 before confirming translation -->
+      <div id="reader-untranslated-blank" class="reader-blank-canvas hidden">
+        <div class="blank-canvas-inner">
+          <div style="font-size:2.1rem;margin-bottom:8px;">📄 → 🇨🇳</div>
+          <p class="text-muted" style="margin:0 0 14px;">当前文献尚未确认进行中文翻译（中文页为空白）。您可切换上方<strong>「🇬🇧 英文」</strong>直接阅读原文，或点击下方按钮开始全文逐字精译：</p>
+          <button id="btn-blank-confirm-translate" class="btn btn-primary">✨ 需要翻译：确认并开始全文逐字精译</button>
+        </div>
       </div>
 
       <article id="reader-article" class="reader-article"></article>
@@ -336,7 +365,8 @@
 
           <div class="modal-footer">
             <button class="btn btn-ghost" data-close="modal-upload">取消</button>
-            <button id="btn-start-translation" class="btn btn-primary" disabled>⚡ 开始全自动解析与逐字精译</button>
+            <button id="btn-ingest-only" class="btn btn-primary" disabled>📥 先加入文献库（提取英文与插图，暂不翻译）</button>
+            <button id="btn-start-translation" class="btn btn-outline" disabled>⚡ 入库并立即全文精译</button>
           </div>
         </div>
 
@@ -504,6 +534,39 @@
   </div>
 
   <!-- ===================================================================== -->
+  <!-- MODAL 5: ADD PAPER BY ARTICLE TITLE OR DOI (METADATA LOOKUP)          -->
+  <!-- ===================================================================== -->
+  <div id="modal-doi-search" class="modal-backdrop hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h3>🔍 通过文章标题或 DOI 添加文献（自动检索元数据）</h3>
+        <button class="modal-close" data-close="modal-doi-search">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;gap:8px;">
+          <input type="text" id="doi-query-input" class="insp-input" placeholder="输入论文英文标题或 DOI（例如：10.1016/j.cell.2018.10.013 或 Positional Stability and Membrane Occupancy...）" />
+          <button id="btn-run-doi-search" class="btn btn-primary">🔍 检索文献</button>
+        </div>
+        <div class="form-row-2" style="margin-top:10px;">
+          <div>
+            <label style="margin-top:2px;">归入专题分类文件夹</label>
+            <input type="text" id="doi-collection-input" class="insp-input" list="collection-datalist" value="组会待汇报" />
+          </div>
+          <div>
+            <label style="margin-top:2px;">附加自定义标签（可选）</label>
+            <input type="text" id="doi-tags-input" class="insp-input" placeholder="例如：待读, 组会候选" />
+          </div>
+        </div>
+
+        <div id="doi-search-status" class="text-muted" style="margin-top:10px;font-size:0.83rem;">
+          支持全球 Crossref 与 OpenAlex 学术数据库实时检索（国内直连免 VPN，自动补全标题、作者、期刊、年份、DOI 与英文摘要）。
+        </div>
+        <div id="doi-search-results" class="rc-list" style="margin-top:10px;max-height:46vh;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
   <!-- LIGHTBOX FOR HIGH-RES FIGURE INSPECTION                               -->
   <!-- ===================================================================== -->
   <div id="lightbox" class="lightbox hidden">
@@ -513,6 +576,7 @@
 
   <script src="./ai_client.js"></script>
   <script src="./pdf_client_parser.js"></script>
+  <script src="./metadata_lookup.js"></script>
   <script src="./app.js"></script>
   <script src="./recheck.js"></script>
 </body>

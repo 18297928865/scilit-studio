@@ -53,7 +53,12 @@
   window.persistRepairedArticle = async function () {
     if (!state.currentPaper) return;
     const cleanHtml = window.getCleanArticleHtmlForSave();
-    state.currentPaper.rendered_html = cleanHtml;
+    if (state.readerLang === "en") {
+      state.currentPaper.rendered_html_en = cleanHtml;
+    } else {
+      state.currentPaper.rendered_html = cleanHtml;
+      state.currentPaper.rendered_html_zh = cleanHtml;
+    }
     const plain = cleanHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
     state.currentPaper.ai_context = plain.slice(0, 30000);
     state.currentPaper.summary_preview = plain.slice(0, 360) + "...";

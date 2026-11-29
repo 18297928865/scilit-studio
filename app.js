@@ -89,6 +89,7 @@ const state = {
 
   // Active Reader State
   currentPaper: null,
+  readerLang: "zh", // "zh" | "en"
   annotations: [],
   chatHistory: [],
   pendingSelection: null, // { blockId, startOffset, endOffset, quote }
@@ -358,6 +359,12 @@ function getFilteredPapers() {
   return list;
 }
 
+function isPaperTranslated(p) {
+  if (!p) return false;
+  if (p.status === "untranslated") return false;
+  return !!(p.status === "completed" || p.rendered_html_zh || p.rendered_html || p.title_zh);
+}
+
 function renderLibraryTable() {
   const list = getFilteredPapers();
   const tbody = document.getElementById("zotero-tbody");
@@ -373,25 +380,35 @@ function renderLibraryTable() {
   for (const p of list) {
     const tr = document.createElement("tr");
     if (p.id === state.selectedPaperId) tr.classList.add("selected");
+    const translated = isPaperTranslated(p);
 
     const figSummary = [
       p.fig_count ? `${p.fig_count} 主图` : "",
       p.supp_count ? `${p.supp_count} 补充图` : "",
       p.movie_count ? `${p.movie_count} 视频` : ""
-    ].filter(Boolean).join(" · ") || "—";
+    ].filter(Boolean).join(" · ") || (p.doi ? "元数据/摘要" : "—");
+
+    const statusBadge = translated
+      ? `<span class="status-badge-mini done">已精译</span>`
+      : `<span class="status-badge-mini pending">未翻译</span>`;
 
     tr.innerHTML = `
       <td class="star-cell ${p.starred ? "starred" : ""}" title="切换星标">${p.starred ? "★" : "☆"}</td>
       <td>
-        <div class="row-title-zh">${escapeHtml(p.title_zh || p.title_en)}</div>
-        <div class="row-title-en">${escapeHtml(p.title_en || "")}</div>
+        <div class="row-title-zh">${escapeHtml(p.title_zh || p.title_en)}${statusBadge}</div>
+        <div class="row-title-en">${escapeHtml(p.title_zh ? (p.title_en || "") : "")}</div>
       </td>
       <td><div class="row-title-en" style="-webkit-line-clamp:2">${escapeHtml(p.authors || "—")}</div></td>
       <td>${p.journal ? `<span class="journal-pill">${escapeHtml(p.journal)}</span>` : "—"}</td>
       <td>${escapeHtml(p.year || "—")}</td>
       <td style="font-size:0.78rem;color:var(--text-muted)">${escapeHtml(figSummary)}</td>
       <td><span class="count-pill">${p.annotation_count || 0}</span></td>
-      <td><button class="btn btn-primary btn-xs row-open-btn">📖 精读</button></td>
+      <td>
+        <div style="display:flex;gap:4px;">
+          <button class="btn btn-primary btn-xs row-open-btn">📖 阅读</button>
+          ${!translated ? `<button class="btn btn-outline btn-xs row-trans-btn" title="开始全文逐字精译">🌐 翻译</button>` : ""}
+        </div>
+      </td>
     `;
 
     tr.querySelector(".star-cell").addEventListener("click", async e => {
@@ -405,6 +422,11 @@ function renderLibraryTable() {
     tr.querySelector(".row-open-btn").addEventListener("click", e => {
       e.stopPropagation();
       openPaperInReader(p.id);
+    });
+
+    tr.querySelector(".row-trans-btn")?.addEventListener("click", e => {
+      e.stopPropagation();
+      translateExistingPaperById(p.id);
     });
 
     tr.addEventListener("click", () => selectPaperRow(p.id));
@@ -439,7 +461,12 @@ function renderInspector(paperId) {
   document.getElementById("insp-doi").value = p.doi || "";
   document.getElementById("insp-collection").value = p.collection || "";
   document.getElementById("insp-tags").value = (p.tags || []).join(", ");
-  document.getElementById("insp-summary").textContent = p.summary_preview || "双击进入沉浸精读视图查看完整逐字翻译、插图与批判性解析。";
+  document.getElementById("insp-summary").textContent = p.summary_preview || "双击进入阅读视图（可自由切换中/英文，或按需触发全文逐字精译）。";
+
+  const transBtn = document.getElementById("insp-btn-translate-now");
+  if (transBtn) {
+    transBtn.classList.toggle("hidden", isPaperTranslated(p));
+  }
 
   const doiLink = document.getElementById("insp-doi-link");
   if (p.doi) {
@@ -520,6 +547,127 @@ function bindLibraryEvents() {
 
   document.getElementById("insp-btn-read").addEventListener("click", () => {
     if (state.selectedPaperId) openPaperInReader(state.selectedPaperId);
+  });
+
+  document.getElementById("insp-btn-translate-now")?.addEventListener("click", () => {
+    if (state.selectedPaperId) translateExistingPaperById(state.selectedPaperId);
+  });
+
+  // Refresh/enrich metadata via DOI or Title
+  document.getElementById("insp-btn-fetch-meta")?.addEventListener("click", async e => {
+    if (!state.selectedPaperId) return;
+    const p = state.catalog.find(x => x.id === state.selectedPaperId);
+    if (!p) return;
+    const query = document.getElementById("insp-doi").value.trim() || p.doi || p.title_en || p.title_zh;
+    if (!query) return;
+    const btn = e.currentTarget;
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "⏳ 检索中...";
+    try {
+      const cands = await window.searchScholarlyMetadata(query);
+      if (!cands || cands.length === 0) throw new Error("未找到匹配的文献元数据");
+      const best = cands[0];
+      const mergedTags = Array.from(new Set([...(p.tags || []), ...(best.tags || [])]));
+      const updates = {
+        title_en: best.title_en || p.title_en,
+        authors: best.authors || p.authors,
+        journal: best.journal || p.journal,
+        year: best.year || p.year,
+        doi: best.doi || p.doi,
+        tags: mergedTags
+      };
+      await persistMetaUpdate(p.id, updates);
+      // Also enrich abstract if paper had no full text yet
+      const fullPaper = await loadFullPaperData(p.id);
+      if (fullPaper) {
+        Object.assign(fullPaper, updates);
+        if (best.abstract_en && !fullPaper.abstract_en) fullPaper.abstract_en = best.abstract_en;
+        if (!fullPaper.raw_chunks?.length && best.abstract_en) {
+          fullPaper.rendered_html_en = window.buildMetadataOnlyEnglishHtml(fullPaper);
+          fullPaper.summary_preview = best.abstract_en.slice(0, 360) + "...";
+        }
+        await saveFullPaperRecord(fullPaper);
+      }
+      await loadLibraryCatalog();
+      renderInspector(p.id);
+      btn.textContent = "✅ 已更新！";
+      setTimeout(() => { btn.textContent = orig; }, 1400);
+    } catch (err) {
+      alert("元数据检索提示：" + err.message);
+      btn.textContent = orig;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Attach full-text PDF to an existing entry (e.g. added by DOI/Title) without auto-translating!
+  document.getElementById("insp-btn-attach-pdf")?.addEventListener("click", () => {
+    if (!state.selectedPaperId) return;
+    document.getElementById("insp-attach-pdf-input").click();
+  });
+  document.getElementById("insp-attach-pdf-input")?.addEventListener("change", async e => {
+    const file = e.target.files?.[0];
+    if (!file || !state.selectedPaperId) return;
+    const btn = document.getElementById("insp-btn-attach-pdf");
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "⏳ 解析 PDF 中...";
+    try {
+      const targetId = state.selectedPaperId;
+      const existing = await loadFullPaperData(targetId) || state.catalog.find(x => x.id === targetId);
+      let parsed = null;
+      if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
+        const fd = new FormData();
+        fd.append("main_pdf", file);
+        const r = await fetch("/api/upload-and-parse", { method: "POST", body: fd });
+        if (!r.ok) throw new Error(await r.text());
+        parsed = (await r.json()).parsed;
+      } else {
+        parsed = await window.parsePaperPdfInBrowser({ mainFile: file });
+      }
+      const htmlEn = window.buildEnglishOriginalHtml({
+        ...parsed,
+        metadata: {
+          ...parsed.metadata,
+          title: existing?.title_en || parsed.metadata.title,
+          authors: existing?.authors || parsed.metadata.authors,
+          journal: existing?.journal || parsed.metadata.journal,
+          year: existing?.year || parsed.metadata.year,
+          doi: existing?.doi || parsed.metadata.doi
+        }
+      });
+      const plainEn = htmlEn.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      const updated = {
+        ...existing,
+        id: targetId,
+        title_en: existing?.title_en || parsed.metadata.title,
+        doi: existing?.doi || parsed.metadata.doi,
+        year: existing?.year || parsed.metadata.year,
+        journal: existing?.journal || parsed.metadata.journal,
+        fig_count: (parsed.main_figures || []).length,
+        supp_count: (parsed.supp_figures || []).length,
+        movie_count: (parsed.supp_movies || []).length,
+        rendered_html_en: htmlEn,
+        raw_chunks: parsed.chunks || [],
+        raw_main_figures: parsed.main_figures || [],
+        raw_supp_figures: parsed.supp_figures || [],
+        supp_movies: parsed.supp_movies || [],
+        graphical_abstract: parsed.graphical_abstract || null,
+        summary_preview: existing?.summary_preview || plainEn.slice(0, 360) + "...",
+        ai_context: (existing?.ai_context || plainEn).slice(0, 30000)
+      };
+      await saveFullPaperRecord(updated);
+      await loadLibraryCatalog();
+      renderInspector(targetId);
+      alert("✅ 已成功挂载 PDF 并提取英文原文与全部高清插图！（可随时阅读英文或点击“需要翻译”进行全文精译）");
+    } catch (err) {
+      alert("挂载 PDF 失败：" + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+      e.target.value = "";
+    }
   });
 
   document.getElementById("insp-btn-save-meta").addEventListener("click", async () => {
@@ -754,7 +902,29 @@ function bindUploadAndDragDrop() {
   };
 
   document.getElementById("btn-open-upload").addEventListener("click", openUploadModal);
-  document.getElementById("quick-dropzone").addEventListener("click", openUploadModal);
+  document.getElementById("btn-quick-select-files")?.addEventListener("click", e => {
+    e.stopPropagation();
+    openUploadModal();
+  });
+  document.getElementById("quick-dropzone").addEventListener("click", e => {
+    if (e.target.closest("#btn-quick-doi")) return;
+    openUploadModal();
+  });
+
+  // Open DOI / Title Metadata Search Modal
+  const openDoiModal = () => {
+    document.getElementById("modal-doi-search").classList.remove("hidden");
+    document.getElementById("doi-query-input").focus();
+  };
+  document.getElementById("btn-open-doi-search")?.addEventListener("click", openDoiModal);
+  document.getElementById("btn-quick-doi")?.addEventListener("click", e => {
+    e.stopPropagation();
+    openDoiModal();
+  });
+  document.getElementById("btn-run-doi-search")?.addEventListener("click", handleDoiOrTitleSearch);
+  document.getElementById("doi-query-input")?.addEventListener("keydown", e => {
+    if (e.key === "Enter") handleDoiOrTitleSearch();
+  });
   document.getElementById("modal-drop-area").addEventListener("click", () => {
     document.getElementById("file-input-multi").click();
   });
@@ -788,7 +958,8 @@ function bindUploadAndDragDrop() {
     }
   });
 
-  document.getElementById("btn-start-translation").addEventListener("click", runFullAutoTranslation);
+  document.getElementById("btn-ingest-only")?.addEventListener("click", () => ingestStagedFiles(false));
+  document.getElementById("btn-start-translation").addEventListener("click", () => ingestStagedFiles(true));
   document.getElementById("btn-cancel-translation").addEventListener("click", () => {
     if (state.abortCtrl) state.abortCtrl.abort();
   });
@@ -858,13 +1029,145 @@ function renderStagedFilesUI() {
     box.appendChild(d);
   });
 
+  document.getElementById("btn-ingest-only").disabled = !state.stagedMainPdf;
   document.getElementById("btn-start-translation").disabled = !state.stagedMainPdf;
 }
 
-async function runFullAutoTranslation() {
+/* ====================== Helper: Load & Save Full Paper Record ====================== */
+async function loadFullPaperData(paperId) {
+  let paper = await idbGet("papers", paperId);
+  if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
+    try {
+      const r = await fetch(`/api/library/${encodeURIComponent(paperId)}`);
+      if (r.ok) {
+        const d = await r.json();
+        paper = d.paper || paper;
+      }
+    } catch (_) {}
+  }
+  return paper;
+}
+
+async function saveFullPaperRecord(paperRecord) {
+  await idbPut("papers", paperRecord);
+  if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
+    try {
+      await fetch(`/api/library/${encodeURIComponent(paperRecord.id)}/save`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(paperRecord)
+      });
+    } catch (_) {}
+  }
+}
+
+/* ====================== Add Paper by Article Title or DOI ====================== */
+async function handleDoiOrTitleSearch() {
+  const input = document.getElementById("doi-query-input");
+  const statusEl = document.getElementById("doi-search-status");
+  const listEl = document.getElementById("doi-search-results");
+  const q = input.value.trim();
+  if (!q) return;
+
+  const btn = document.getElementById("btn-run-doi-search");
+  btn.disabled = true;
+  btn.textContent = "⏳ 检索中...";
+  statusEl.textContent = "正在从 OpenAlex 与 Crossref 学术数据库检索文献元数据...";
+  listEl.innerHTML = "";
+
+  try {
+    const items = await window.searchScholarlyMetadata(q);
+    if (!items || items.length === 0) {
+      statusEl.textContent = "⚠️ 未找到匹配的文献，请尝试输入完整的英文标题或准确的 DOI（如 10.1016/j.cell.2018.10.013）。";
+      return;
+    }
+    statusEl.textContent = `✅ 共检索到 ${items.length} 条匹配文献，点击右侧「➕ 加入文献库」即可入库（暂不翻译，可随时按需翻译或挂载 PDF）：`;
+
+    items.forEach(item => {
+      const card = document.createElement("div");
+      card.className = "rc-item-card";
+      card.innerHTML = `
+        <div class="rc-item-main">
+          <div class="rc-item-title">
+            <strong>${escapeHtml(item.title_en)}</strong>
+          </div>
+          <div style="font-size:0.8rem;color:var(--text-muted);margin-top:3px;">
+            ${escapeHtml([item.authors, item.journal ? `《${item.journal}》` : "", item.year, item.doi ? `DOI: ${item.doi}` : "", item.cited_by_count ? `被引 ${item.cited_by_count}` : ""].filter(Boolean).join(" · "))}
+          </div>
+          ${item.abstract_en ? `<div class="rc-preview" style="white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;">${escapeHtml(item.abstract_en)}</div>` : ""}
+        </div>
+        <div class="rc-item-actions" style="flex-direction:column;align-items:flex-end;">
+          <button class="btn btn-primary btn-xs add-doi-item-btn">➕ 加入文献库</button>
+          ${item.oa_pdf_url ? `<a href="${escapeHtml(item.oa_pdf_url)}" target="_blank" rel="noopener" class="mini-link" style="font-size:0.74rem;">🔗 下载 OA PDF ↗</a>` : ""}
+        </div>
+      `;
+
+      card.querySelector(".add-doi-item-btn").addEventListener("click", async e => {
+        const addBtn = e.currentTarget;
+        addBtn.disabled = true;
+        addBtn.textContent = "⏳ 入库中...";
+        const colVal = document.getElementById("doi-collection-input").value.trim() || "组会待汇报";
+        const extraTags = document.getElementById("doi-tags-input").value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+        const mergedTags = Array.from(new Set([...(item.tags || []), ...extraTags]));
+        if (!state.customCollections.includes(colVal)) {
+          state.customCollections.push(colVal);
+          localStorage.setItem(getCollectionsStorageKey(), JSON.stringify(state.customCollections));
+        }
+
+        const slug = (item.doi || item.title_en || "paper").replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase().slice(0, 32);
+        const pid = `${slug}-${Date.now().toString(36).slice(-4)}`;
+        const htmlEn = window.buildMetadataOnlyEnglishHtml(item);
+        const plainEn = (item.title_en + " " + (item.abstract_en || "")).trim();
+
+        const record = {
+          id: pid,
+          title_zh: "",
+          title_en: item.title_en,
+          authors: item.authors || "",
+          journal: item.journal || "",
+          year: item.year || "",
+          doi: item.doi || "",
+          abstract_en: item.abstract_en || "",
+          collection: colVal,
+          tags: mergedTags,
+          starred: false,
+          status: "untranslated",
+          added_at: new Date().toISOString(),
+          fig_count: 0,
+          supp_count: 0,
+          movie_count: 0,
+          summary_preview: item.abstract_en ? item.abstract_en.slice(0, 360) + "..." : "已检索入库元数据（尚未挂载全文 PDF，尚未进行中文翻译）。",
+          rendered_html: "",
+          rendered_html_zh: "",
+          rendered_html_en: htmlEn,
+          raw_chunks: item.abstract_en ? [{ chunk_id: 0, section_heading: "Abstract", part: 1, text: `## Abstract\n\n${item.abstract_en}` }] : [],
+          raw_main_figures: [],
+          raw_supp_figures: [],
+          supp_movies: [],
+          ai_context: plainEn.slice(0, 30000)
+        };
+
+        await saveFullPaperRecord(record);
+        await loadLibraryCatalog();
+        selectPaperRow(pid);
+        document.getElementById("modal-doi-search").classList.add("hidden");
+      });
+
+      listEl.appendChild(card);
+    });
+  } catch (err) {
+    statusEl.textContent = "❌ 检索出错：" + err.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🔍 检索文献";
+  }
+}
+
+/* ====================== Step A: Ingest PDF Only (or Ingest + Translate) ====================== */
+async function ingestStagedFiles(translateImmediately = false) {
   if (!state.stagedMainPdf) return;
-  if (!window.scilitAI.isConfigured()) {
-    alert("请先在「⚙️ AI 设置」中选择可用的 AI 引擎并配置 API Key（若在本机使用 Antigravity，请确保本地服务在线）。");
+  if (translateImmediately && !window.scilitAI.isConfigured()) {
+    alert("请先在「⚙️ AI 设置」中选择可用的 AI 引擎并配置 API Key。");
     document.getElementById("btn-open-settings").click();
     return;
   }
@@ -892,8 +1195,7 @@ async function runFullAutoTranslation() {
   const signal = state.abortCtrl.signal;
 
   try {
-    // 1. Parse PDF + Extract Main Figs, Supp Figs (verbatim captions), and Movies
-    setProg(5, "第一步：智能解析 PDF 结构、剥离参考文献并裁切高清插图...", "▶ 开始解析 PDF 与补充材料...");
+    setProg(15, "正在解析 PDF 英文原文、识别插图与检索文献元数据...", "▶ 正在提取 PDF 文本结构与高清插图...");
     let paperId = `paper-${Date.now().toString(36)}`;
     let parsed = null;
 
@@ -912,247 +1214,323 @@ async function runFullAutoTranslation() {
         mainFile: state.stagedMainPdf,
         suppFiles: state.stagedSuppPdfs,
         movieFiles: state.stagedMovies,
-        onProgress: msg => setProg(8, msg)
+        onProgress: msg => setProg(35, msg)
       });
     }
 
-    const chunks = parsed.chunks || [];
-    const mainFigs = parsed.main_figures || [];
-    const suppFigs = parsed.supp_figures || [];
-    const suppMovies = parsed.supp_movies || [];
-
-    setProg(
-      12,
-      `解析完成！共识别 ${chunks.length} 个正文分块、${mainFigs.length} 张主图、${suppFigs.length} 张补充图、${suppMovies.length} 个视频引用`,
-      `✓ 识别标题: ${parsed.metadata.title}\n✓ 正文分块: ${chunks.length} 块 | 主图: ${mainFigs.length} 张 | Supplementary Figs: ${suppFigs.length} 张 (保留英文原版图注) | Movies: ${suppMovies.length} 个`
-    );
-
-    // 2. Translate Title + Main Figure Captions faithfully
-    let titleZh = parsed.metadata.title;
-    setProg(16, "第二步：翻译论文标题与全部主图图注（Main Figure Legends）...", "\n▶ 正在精译标题与主图图注...");
-    const titleReply = await window.scilitAI.stream({
-      systemPrompt: "请将以下英文学术论文标题准确翻译为中文学术标题，只输出中文译题本身，不要标点或多余解释。",
-      userPrompt: parsed.metadata.title,
-      signal
-    });
-    if (titleReply && titleReply.trim()) titleZh = titleReply.trim().replace(/^["《]|["》]$/g, "");
-    setProg(19, null, `✓ 中文标题: ${titleZh}`);
-
-    if (mainFigs.length > 0) {
-      const capInput = {};
-      for (const f of mainFigs) capInput[f.id] = f.caption_en;
-      let capRaw = "";
-      capRaw = await window.scilitAI.stream({
-        systemPrompt: window.SCILIT_PROMPTS.CAPTION_SYSTEM,
-        userPrompt: JSON.stringify(capInput, null, 2),
-        signal
-      });
-      try {
-        const jsonMatch = capRaw.match(/\{[\s\S]*\}/);
-        const capObj = JSON.parse(jsonMatch ? jsonMatch[0] : capRaw);
-        for (const f of mainFigs) {
-          if (capObj[f.id]) f.caption_zh = capObj[f.id];
-        }
-        setProg(25, null, `✓ 已完成 ${mainFigs.length} 张主图图注的逐字翻译`);
-      } catch (_) {
-        for (const f of mainFigs) f.caption_zh = f.caption_en;
-      }
-    }
-
-    // 3. Translate every Body Chunk faithfully word-for-word & interleave Main Figures
-    const placedFigIds = new Set();
-    const htmlSections = [];
-
-    // Header Block
-    htmlSections.push(`
-      <header id="sec-paper-header" class="paper-top-header">
-        <div class="journal-pill" style="margin-bottom:10px;">
-          ${escapeHtml([parsed.metadata.journal, parsed.metadata.year, parsed.metadata.doi ? `DOI: ${parsed.metadata.doi}` : ""].filter(Boolean).join(" · ") || "Academic Article")}
-        </div>
-        <h1>${escapeHtml(titleZh)}</h1>
-        <p style="color:var(--text-muted);font-style:italic;margin-bottom:12px;">${escapeHtml(parsed.metadata.title)}</p>
-        ${parsed.metadata.authors ? `<p style="font-size:0.9rem;"><strong>作者：</strong>${escapeHtml(parsed.metadata.authors)}</p>` : ""}
-        ${parsed.graphical_abstract?.image ? `
-          <figure id="fig-ga" class="paper-figure">
-            <img src="${parsed.graphical_abstract.image}" alt="Graphical Abstract" />
-            <figcaption><strong>Graphical Abstract（图文摘要）</strong></figcaption>
-          </figure>
-        ` : ""}
-      </header>
-    `);
-
-    for (let i = 0; i < chunks.length; i++) {
-      const ck = chunks[i];
-      const basePct = 26 + ((i / Math.max(1, chunks.length)) * 56);
-      setProg(
-        basePct,
-        `第三步：逐字精译正文 (${i + 1}/${chunks.length}) · ${ck.section_heading}...`,
-        `\n▶ [${i + 1}/${chunks.length}] 正在逐字精译: ${ck.section_heading} ...`
-      );
-
-      let chunkZh = "";
-      let previewAnchor = logBox.textContent;
-      chunkZh = await window.scilitAI.stream({
-        systemPrompt: window.SCILIT_PROMPTS.TRANSLATION_SYSTEM,
-        userPrompt: `请严格逐句逐字忠实翻译以下论文正文片段（不要总结或删减任何内容，专业词汇在中文后加括号注英文原词，保留 Figure/Video 引用并用 [[Figure X]] 包裹）：\n\n${ck.text}`,
-        signal,
-        onDelta: (_, fullSoFar) => {
-          logBox.textContent = previewAnchor + fullSoFar.slice(-420);
-          logBox.scrollTop = logBox.scrollHeight;
-        }
-      });
-
-      // Automatic Recheck Gate: detect truncation, abnormally low output length, or large untranslated English blocks
-      const trimmedZh = (chunkZh || "").trim();
-      const tooShort = ck.text.length > 320 && trimmedZh.length < ck.text.length * 0.22;
-      const hasLongUntranslatedEng = /\b[A-Za-z]{3,}(?:\s+[A-Za-z0-9,.;:()'\-]+){24,}/.test(trimmedZh);
-      const abruptEnding = trimmedZh.length > 40 && !/[。！？.!?”"'\)\]）…|>`*:：]$/.test(trimmedZh);
-
-      if (tooShort || hasLongUntranslatedEng || abruptEnding) {
-        logBox.textContent = previewAnchor + `🔍 [自动 Recheck] 检测到该段疑似显示不全或截断，正在自动拆分重译修复...\n`;
-        const subParas = ck.text.split(/\n{2,}/);
-        const mid = Math.max(1, Math.ceil(subParas.length / 2));
-        const subBatches = subParas.length > 1
-          ? [subParas.slice(0, mid).join("\n\n"), subParas.slice(mid).join("\n\n")]
-          : [ck.text];
-        const fixedParts = [];
-        for (const sb of subBatches) {
-          if (!sb.trim()) continue;
-          const subOut = await window.scilitAI.stream({
-            systemPrompt: window.SCILIT_PROMPTS.TRANSLATION_SYSTEM,
-            userPrompt: `请严格逐句逐字完整翻译以下英文段落（注意补全结尾，切勿遗漏或缩写任何句子，保留 [[Figure X]] 引用）：\n\n${sb}`,
-            signal
-          });
-          fixedParts.push(subOut);
-        }
-        if (fixedParts.join("\n\n").trim().length >= trimmedZh.length) {
-          chunkZh = fixedParts.join("\n\n");
-        }
-        logBox.textContent = previewAnchor + `🔧 [自动 Recheck 已修复] 该段已完成分段重译补全（${chunkZh.length} 字）\n`;
-      } else {
-        logBox.textContent = previewAnchor + `✓ 已完成该段逐字翻译并通过完整性自检（${chunkZh.length} 字）\n`;
-      }
-
-      let chunkHtml = `<section id="trans-chunk-${i}" class="translated-section">${renderMarkdownWithFigRefs(chunkZh)}`;
-
-      // Check which Main Figures were referenced in this chunk and place them right here!
-      for (const mf of mainFigs) {
-        if (placedFigIds.has(mf.id)) continue;
-        const figRe = new RegExp(`\\b(?:Figure|Fig\\.?|Figures|Figs\\.?)\\s*${mf.num}[A-Za-z]?\\b`, "i");
-        if (figRe.test(ck.text) || figRe.test(chunkZh)) {
-          placedFigIds.add(mf.id);
-          chunkHtml += renderMainFigureHtml(mf);
+    // Auto-enrich scholarly metadata via DOI or Title!
+    setProg(65, "正在联网自动校准文献元数据（作者 / 期刊 / 年份 / DOI）...", "▶ 正在匹配 Crossref / OpenAlex 元数据...");
+    try {
+      const lookupKey = parsed.metadata?.doi || parsed.metadata?.title;
+      if (lookupKey && lookupKey.length > 6) {
+        const cands = await window.searchScholarlyMetadata(lookupKey);
+        if (cands && cands.length > 0) {
+          const hit = cands[0];
+          if (parsed.metadata.doi || hit.title_en.toLowerCase().slice(0, 22) === (parsed.metadata.title || "").toLowerCase().slice(0, 22)) {
+            parsed.metadata.title = hit.title_en || parsed.metadata.title;
+            parsed.metadata.authors = hit.authors || parsed.metadata.authors;
+            parsed.metadata.journal = hit.journal || parsed.metadata.journal;
+            parsed.metadata.year = hit.year || parsed.metadata.year;
+            parsed.metadata.doi = hit.doi || parsed.metadata.doi;
+            parsed.metadata.auto_tags = hit.tags || [];
+            setProg(80, null, `✓ 已自动补全元数据: ${parsed.metadata.journal} (${parsed.metadata.year}) · ${parsed.metadata.authors.slice(0, 50)}`);
+          }
         }
       }
-      chunkHtml += `</section>`;
-      htmlSections.push(chunkHtml);
-    }
+    } catch (_) {}
 
-    // Place any remaining Main Figures that weren't matched inline
-    const remainingMain = mainFigs.filter(mf => !placedFigIds.has(mf.id));
-    if (remainingMain.length > 0) {
-      htmlSections.push(`<section id="sec-remaining-figs"><h2>主图汇总（Main Figures）</h2>${remainingMain.map(renderMainFigureHtml).join("\n")}</section>`);
-    }
-
-    // 4. Append Supplementary Figures & Movies (Requirement 3: DO NOT translate, preserve original English captions!)
-    if (suppFigs.length > 0 || suppMovies.length > 0) {
-      let suppHtml = `<section id="sec-supp-materials">
-        <h2>Supplementary Figures &amp; Movies（补充图表与视频 · 保留原版英文图注）</h2>`;
-      for (const sf of suppFigs) {
-        suppHtml += `
-          <figure id="${escapeHtml(sf.id)}" class="paper-figure">
-            ${sf.image ? `<img src="${sf.image}" alt="${escapeHtml(sf.label)}" />` : ""}
-            <figcaption>
-              <span class="supp-verbatim-tag">Original Caption Preserved</span><br/>
-              ${escapeHtml(sf.caption_en).replace(/\n/g, "<br/>")}
-            </figcaption>
-          </figure>`;
-      }
-      for (const mv of suppMovies) {
-        suppHtml += `
-          <div id="${escapeHtml(mv.id)}" class="movie-card">
-            <span class="supp-verbatim-tag">Supplementary Multimedia · Original Caption</span>
-            <h4>🎬 ${escapeHtml(mv.label)}</h4>
-            ${mv.file
-              ? `<video controls preload="metadata" src="${mv.file}"></video>`
-              : (parsed.metadata.doi
-                  ? `<p style="font-size:0.84rem;"><a href="https://doi.org/${encodeURIComponent(parsed.metadata.doi)}" target="_blank" rel="noopener">🔗 前往期刊官网查看原版在线视频 (${escapeHtml(mv.label)}) ↗</a></p>`
-                  : "")}
-            <p style="font-size:0.86rem;margin:6px 0 0;">${escapeHtml(mv.caption_en)}</p>
-          </div>`;
-      }
-      suppHtml += `</section>`;
-      htmlSections.push(suppHtml);
-    }
-
-    // 5. Generate Post-Translation Novelty, Significance, Background Knowledge & 6-Dimension Critical Audit
-    setProg(86, "第四步：撰写新颖点、科学意义、背景知识补充与实验设计批判性审视...", "\n▶ 正在生成组会汇报深度总结与实验设计批判性审视...");
-    const fullContextSample = chunks.map(c => c.text).join("\n\n").slice(0, 26000);
-    const critiqueMd = await window.scilitAI.stream({
-      systemPrompt: window.SCILIT_PROMPTS.SUMMARY_CRITIQUE_SYSTEM,
-      userPrompt: `论文标题：${parsed.metadata.title}\n中文译题：${titleZh}\n\n论文核心全文摘录：\n${fullContextSample}`,
-      signal
-    });
-    htmlSections.push(`<section id="sec-critical-summary" class="critical-summary-section">${renderMarkdownWithFigRefs(critiqueMd)}</section>`);
-
-    setProg(97, "正在保存至 Zotero 文献库并打开沉浸精读页...", "\n✓ 全部精译与分析完成！正在保存...");
-
-    const renderedHtml = htmlSections.join("\n\n");
-    const plainForAI = renderedHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    const htmlEn = window.buildEnglishOriginalHtml(parsed);
+    const plainEn = htmlEn.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
     const colVal = document.getElementById("upload-collection-input").value.trim() || "组会待汇报";
-    const tagsVal = document.getElementById("upload-tags-input").value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
-    if (parsed.metadata.journal && !tagsVal.includes(parsed.metadata.journal)) tagsVal.push(parsed.metadata.journal);
+    const userTags = document.getElementById("upload-tags-input").value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+    const mergedTags = Array.from(new Set([...(parsed.metadata.auto_tags || []), ...userTags]));
+    if (parsed.metadata.journal && !mergedTags.includes(parsed.metadata.journal)) mergedTags.unshift(parsed.metadata.journal);
+    if (!state.customCollections.includes(colVal)) {
+      state.customCollections.push(colVal);
+      localStorage.setItem(getCollectionsStorageKey(), JSON.stringify(state.customCollections));
+    }
 
     const paperRecord = {
       id: paperId,
-      title_zh: titleZh,
+      title_zh: "",
       title_en: parsed.metadata.title,
       authors: parsed.metadata.authors || "",
       journal: parsed.metadata.journal || "",
-      year: parsed.metadata.year || new Date().getFullYear().toString(),
+      year: parsed.metadata.year || "",
       doi: parsed.metadata.doi || "",
       collection: colVal,
-      tags: tagsVal,
-      starred: true,
-      status: "completed",
+      tags: mergedTags,
+      starred: false,
+      status: "untranslated",
       added_at: new Date().toISOString(),
-      fig_count: mainFigs.length,
-      supp_count: suppFigs.length,
-      movie_count: suppMovies.length,
-      summary_preview: plainForAI.slice(0, 360) + "...",
-      rendered_html: renderedHtml,
-      supp_movies: suppMovies,
-      raw_chunks: chunks,
-      raw_main_figures: mainFigs,
-      ai_context: plainForAI.slice(0, 30000)
+      fig_count: (parsed.main_figures || []).length,
+      supp_count: (parsed.supp_figures || []).length,
+      movie_count: (parsed.supp_movies || []).length,
+      summary_preview: plainEn.slice(0, 360) + "...",
+      rendered_html: "",
+      rendered_html_zh: "",
+      rendered_html_en: htmlEn,
+      graphical_abstract: parsed.graphical_abstract || null,
+      supp_movies: parsed.supp_movies || [],
+      raw_chunks: parsed.chunks || [],
+      raw_main_figures: parsed.main_figures || [],
+      raw_supp_figures: parsed.supp_figures || [],
+      ai_context: plainEn.slice(0, 30000)
     };
 
-    await idbPut("papers", paperRecord);
-    if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
-      await fetch(`/api/library/${encodeURIComponent(paperId)}/save`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(paperRecord)
-      });
-    }
+    await saveFullPaperRecord(paperRecord);
 
-    // Reset staged files
     state.stagedMainPdf = null;
     state.stagedSuppPdfs = [];
     state.stagedMovies = [];
     renderStagedFilesUI();
 
-    document.getElementById("modal-upload").classList.add("hidden");
     await loadLibraryCatalog();
-    await openPaperInReader(paperId);
+    selectPaperRow(paperId);
+
+    if (translateImmediately) {
+      await executeTranslationForRecord(paperRecord, { setProg, logBox, signal });
+    } else {
+      setProg(100, "✅ 已入库！（未进行翻译，可随时阅读英文或按需点击翻译）", "✓ 入库完成！");
+      document.getElementById("modal-upload").classList.add("hidden");
+      await openPaperInReader(paperId, "en");
+    }
+  } catch (err) {
+    if (err.name !== "AbortError") {
+      setProg(0, "❌ 解析入库失败", `\n❌ 错误: ${err.message}`);
+      alert("处理 PDF 失败：" + err.message);
+    }
+  }
+}
+
+/* ====================== Step B: On-Demand Full Translation Anytime ====================== */
+async function translateExistingPaperById(paperId) {
+  if (!window.scilitAI.isConfigured()) {
+    alert("请先在右上角「⚙️ AI 设置」中选择可用的 AI 引擎并配置 API Key（或在本机开启 Antigravity 直连）。");
+    document.getElementById("btn-open-settings").click();
+    return;
+  }
+  const paper = await loadFullPaperData(paperId);
+  if (!paper) {
+    alert("未找到该文献数据。");
+    return;
+  }
+  if (!paper.raw_chunks || paper.raw_chunks.length === 0) {
+    alert("该文献目前仅有标题元数据，尚无正文或摘要可翻译。请先在右侧栏点击「📎 挂载 PDF」上传原文 PDF！");
+    return;
+  }
+
+  document.getElementById("upload-stage-form").classList.add("hidden");
+  document.getElementById("upload-progress-view").classList.remove("hidden");
+  document.getElementById("modal-upload").classList.remove("hidden");
+
+  const stepTitle = document.getElementById("trans-step-title");
+  const stepPct = document.getElementById("trans-step-pct");
+  const fill = document.getElementById("trans-progress-fill");
+  const logBox = document.getElementById("trans-log-stream");
+  logBox.textContent = "";
+
+  const setProg = (pct, title, logLine) => {
+    stepPct.textContent = `${Math.round(pct)}%`;
+    fill.style.width = `${Math.min(100, Math.max(2, pct))}%`;
+    if (title) stepTitle.textContent = title;
+    if (logLine) {
+      logBox.textContent += logLine + "\n";
+      logBox.scrollTop = logBox.scrollHeight;
+    }
+  };
+
+  state.abortCtrl = new AbortController();
+  try {
+    await executeTranslationForRecord(paper, { setProg, logBox, signal: state.abortCtrl.signal });
   } catch (err) {
     if (err.name === "AbortError") {
-      setProg(0, "已取消翻译任务", "\n⚠ 用户已中止当前任务。");
+      setProg(0, "已中止翻译任务", "\n⚠ 用户中止了全文翻译（英文原文仍完好保留）。");
     } else {
-      setProg(0, "❌ 翻译过程中出现错误", `\n❌ 错误详情: ${err.message}`);
+      setProg(0, "❌ 翻译过程中出错", `\n❌ 错误详情: ${err.message}`);
       alert("翻译出错：" + err.message);
     }
   }
+}
+
+async function executeTranslationForRecord(paperRecord, { setProg, logBox, signal }) {
+  const chunks = paperRecord.raw_chunks || [];
+  const mainFigs = paperRecord.raw_main_figures || [];
+  const suppFigs = paperRecord.raw_supp_figures || [];
+  const suppMovies = paperRecord.supp_movies || [];
+
+  let titleZh = paperRecord.title_en;
+  setProg(10, "第一步：精译论文标题与全部主图图注（Main Figure Legends）...", `▶ 开始全文逐字精译: ${paperRecord.title_en}`);
+  const titleReply = await window.scilitAI.stream({
+    systemPrompt: "请将以下英文学术论文标题准确翻译为中文学术标题，只输出中文译题本身，不要引号或多余解释。",
+    userPrompt: paperRecord.title_en,
+    signal
+  });
+  if (titleReply && titleReply.trim()) titleZh = titleReply.trim().replace(/^["《]|["》]$/g, "");
+  setProg(15, null, `✓ 中文标题: ${titleZh}`);
+
+  if (mainFigs.length > 0) {
+    const capInput = {};
+    for (const f of mainFigs) capInput[f.id] = f.caption_en;
+    const capRaw = await window.scilitAI.stream({
+      systemPrompt: window.SCILIT_PROMPTS.CAPTION_SYSTEM,
+      userPrompt: JSON.stringify(capInput, null, 2),
+      signal
+    });
+    try {
+      const jsonMatch = capRaw.match(/\{[\s\S]*\}/);
+      const capObj = JSON.parse(jsonMatch ? jsonMatch[0] : capRaw);
+      for (const f of mainFigs) {
+        if (capObj[f.id]) f.caption_zh = capObj[f.id];
+      }
+      setProg(22, null, `✓ 已完成 ${mainFigs.length} 张主图图注的逐字翻译`);
+    } catch (_) {
+      for (const f of mainFigs) f.caption_zh = f.caption_en;
+    }
+  }
+
+  const placedFigIds = new Set();
+  const htmlSections = [];
+
+  htmlSections.push(`
+    <header id="sec-paper-header" class="paper-top-header">
+      <div class="journal-pill" style="margin-bottom:10px;">
+        ${escapeHtml([paperRecord.journal, paperRecord.year, paperRecord.doi ? `DOI: ${paperRecord.doi}` : ""].filter(Boolean).join(" · ") || "Academic Article")}
+      </div>
+      <h1>${escapeHtml(titleZh)}</h1>
+      <p style="color:var(--text-muted);font-style:italic;margin-bottom:12px;">${escapeHtml(paperRecord.title_en)}</p>
+      ${paperRecord.authors ? `<p style="font-size:0.9rem;"><strong>作者：</strong>${escapeHtml(paperRecord.authors)}</p>` : ""}
+      ${paperRecord.graphical_abstract?.image ? `
+        <figure id="fig-ga" class="paper-figure">
+          <img src="${paperRecord.graphical_abstract.image}" alt="Graphical Abstract" />
+          <figcaption><strong>Graphical Abstract（图文摘要）</strong></figcaption>
+        </figure>
+      ` : ""}
+    </header>
+  `);
+
+  for (let i = 0; i < chunks.length; i++) {
+    const ck = chunks[i];
+    const basePct = 24 + ((i / Math.max(1, chunks.length)) * 58);
+    setProg(
+      basePct,
+      `第二步：逐字精译正文 (${i + 1}/${chunks.length}) · ${ck.section_heading}...`,
+      `\n▶ [${i + 1}/${chunks.length}] 正在逐字精译: ${ck.section_heading} ...`
+    );
+
+    let previewAnchor = logBox.textContent;
+    let chunkZh = await window.scilitAI.stream({
+      systemPrompt: window.SCILIT_PROMPTS.TRANSLATION_SYSTEM,
+      userPrompt: `请严格逐句逐字忠实翻译以下论文正文片段（不要总结或删减任何内容，专业词汇在中文后加括号注英文原词，保留 Figure/Video 引用并用 [[Figure X]] 包裹）：\n\n${ck.text}`,
+      signal,
+      onDelta: (_, fullSoFar) => {
+        logBox.textContent = previewAnchor + fullSoFar.slice(-420);
+        logBox.scrollTop = logBox.scrollHeight;
+      }
+    });
+
+    // Automatic Recheck Gate
+    const trimmedZh = (chunkZh || "").trim();
+    const tooShort = ck.text.length > 320 && trimmedZh.length < ck.text.length * 0.22;
+    const hasLongUntranslatedEng = /\b[A-Za-z]{3,}(?:\s+[A-Za-z0-9,.;:()'\-]+){24,}/.test(trimmedZh);
+    const abruptEnding = trimmedZh.length > 40 && !/[。！？.!?”"'\)\]）…|>`*:：]$/.test(trimmedZh);
+
+    if (tooShort || hasLongUntranslatedEng || abruptEnding) {
+      logBox.textContent = previewAnchor + `🔍 [自动 Recheck] 检测到该段疑似显示不全或截断，正在自动拆分重译修复...\n`;
+      const subParas = ck.text.split(/\n{2,}/);
+      const mid = Math.max(1, Math.ceil(subParas.length / 2));
+      const subBatches = subParas.length > 1
+        ? [subParas.slice(0, mid).join("\n\n"), subParas.slice(mid).join("\n\n")]
+        : [ck.text];
+      const fixedParts = [];
+      for (const sb of subBatches) {
+        if (!sb.trim()) continue;
+        const subOut = await window.scilitAI.stream({
+          systemPrompt: window.SCILIT_PROMPTS.TRANSLATION_SYSTEM,
+          userPrompt: `请严格逐句逐字完整翻译以下英文段落（注意补全结尾，切勿遗漏或缩写任何句子，保留 [[Figure X]] 引用）：\n\n${sb}`,
+          signal
+        });
+        fixedParts.push(subOut);
+      }
+      if (fixedParts.join("\n\n").trim().length >= trimmedZh.length) {
+        chunkZh = fixedParts.join("\n\n");
+      }
+      logBox.textContent = previewAnchor + `🔧 [自动 Recheck 已修复] 该段已完成分段重译补全（${chunkZh.length} 字）\n`;
+    } else {
+      logBox.textContent = previewAnchor + `✓ 已完成该段逐字翻译并通过完整性自检（${chunkZh.length} 字）\n`;
+    }
+
+    let chunkHtml = `<section id="trans-chunk-${i}" class="translated-section">${renderMarkdownWithFigRefs(chunkZh)}`;
+    for (const mf of mainFigs) {
+      if (placedFigIds.has(mf.id)) continue;
+      const figRe = new RegExp(`\\b(?:Figure|Fig\\.?|Figures|Figs\\.?)\\s*${mf.num}[A-Za-z]?\\b`, "i");
+      if (figRe.test(ck.text) || figRe.test(chunkZh)) {
+        placedFigIds.add(mf.id);
+        chunkHtml += renderMainFigureHtml(mf);
+      }
+    }
+    chunkHtml += `</section>`;
+    htmlSections.push(chunkHtml);
+  }
+
+  const remainingMain = mainFigs.filter(mf => !placedFigIds.has(mf.id));
+  if (remainingMain.length > 0) {
+    htmlSections.push(`<section id="sec-remaining-figs"><h2>主图汇总（Main Figures）</h2>${remainingMain.map(renderMainFigureHtml).join("\n")}</section>`);
+  }
+
+  if (suppFigs.length > 0 || suppMovies.length > 0) {
+    let suppHtml = `<section id="sec-supp-materials">
+      <h2>Supplementary Figures &amp; Movies（补充图表与视频 · 保留原版英文图注）</h2>`;
+    for (const sf of suppFigs) {
+      suppHtml += `
+        <figure id="${escapeHtml(sf.id)}" class="paper-figure">
+          ${sf.image ? `<img src="${sf.image}" alt="${escapeHtml(sf.label)}" />` : ""}
+          <figcaption>
+            <span class="supp-verbatim-tag">Original Caption Preserved</span><br/>
+            ${escapeHtml(sf.caption_en).replace(/\n/g, "<br/>")}
+          </figcaption>
+        </figure>`;
+    }
+    for (const mv of suppMovies) {
+      suppHtml += `
+        <div id="${escapeHtml(mv.id)}" class="movie-card">
+          <span class="supp-verbatim-tag">Supplementary Multimedia · Original Caption</span>
+          <h4>🎬 ${escapeHtml(mv.label)}</h4>
+          ${mv.file
+            ? `<video controls preload="metadata" src="${mv.file}"></video>`
+            : (paperRecord.doi
+                ? `<p style="font-size:0.84rem;"><a href="https://doi.org/${encodeURIComponent(paperRecord.doi)}" target="_blank" rel="noopener">🔗 前往期刊官网查看原版在线视频 (${escapeHtml(mv.label)}) ↗</a></p>`
+                : "")}
+          <p style="font-size:0.86rem;margin:6px 0 0;">${escapeHtml(mv.caption_en)}</p>
+        </div>`;
+    }
+    suppHtml += `</section>`;
+    htmlSections.push(suppHtml);
+  }
+
+  setProg(86, "第三步：生成核心新颖点、科学意义、背景知识补充与实验设计批判性审视...", "\n▶ 正在撰写组会汇报深度总结与实验设计批判性审视...");
+  const fullContextSample = chunks.map(c => c.text).join("\n\n").slice(0, 26000);
+  const critiqueMd = await window.scilitAI.stream({
+    systemPrompt: window.SCILIT_PROMPTS.SUMMARY_CRITIQUE_SYSTEM,
+    userPrompt: `论文标题：${paperRecord.title_en}\n中文译题：${titleZh}\n\n论文核心全文摘录：\n${fullContextSample}`,
+    signal
+  });
+  htmlSections.push(`<section id="sec-critical-summary" class="critical-summary-section">${renderMarkdownWithFigRefs(critiqueMd)}</section>`);
+
+  const renderedHtmlZh = htmlSections.join("\n\n");
+  const plainForAI = renderedHtmlZh.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+  paperRecord.title_zh = titleZh;
+  paperRecord.status = "completed";
+  paperRecord.rendered_html = renderedHtmlZh;
+  paperRecord.rendered_html_zh = renderedHtmlZh;
+  paperRecord.summary_preview = plainForAI.slice(0, 360) + "...";
+  paperRecord.ai_context = plainForAI.slice(0, 30000);
+
+  await saveFullPaperRecord(paperRecord);
+  document.getElementById("modal-upload").classList.add("hidden");
+  await loadLibraryCatalog();
+  await openPaperInReader(paperRecord.id, "zh");
 }
 
 function renderMainFigureHtml(mf) {
@@ -1167,7 +1545,7 @@ function renderMainFigureHtml(mf) {
 }
 
 /* ====================== Open Paper in Interactive Reader ====================== */
-async function openPaperInReader(paperId) {
+async function openPaperInReader(paperId, preferredLang = null) {
   let paper = await idbGet("papers", paperId);
   let anns = (await idbGet("annotations", paperId))?.annotations || null;
   let chat = (await idbGet("chats", paperId))?.chat_history || null;
@@ -1199,9 +1577,11 @@ async function openPaperInReader(paperId) {
   state.annotations = anns || [];
   state.chatHistory = chat || [];
   state.selectedPaperId = paperId;
+  state.readerLang = preferredLang || (isPaperTranslated(paper) ? "zh" : "en");
 
   document.getElementById("tab-btn-reader").disabled = false;
   switchWorkspaceView("reader");
+  updateReaderLanguageUI();
 
   renderReaderArticle();
   renderReaderTOC();
@@ -1212,12 +1592,68 @@ async function openPaperInReader(paperId) {
   document.getElementById("reader-scroll-container").scrollTop = 0;
 }
 
+function setReaderLanguage(lang) {
+  if (!state.currentPaper) return;
+  state.readerLang = lang === "en" ? "en" : "zh";
+  updateReaderLanguageUI();
+  renderReaderArticle();
+  renderReaderTOC();
+  applyAllAnnotationsToDOM();
+  if (window.injectInlineRecheckControls) window.injectInlineRecheckControls();
+}
+
+function updateReaderLanguageUI() {
+  document.querySelectorAll("#reader-lang-switch .lang-seg-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.lang === state.readerLang);
+  });
+  const translated = isPaperTranslated(state.currentPaper);
+  const topTransBtn = document.getElementById("btn-reader-translate-now");
+  if (topTransBtn) {
+    topTransBtn.classList.toggle("hidden", translated);
+  }
+}
+
 function renderReaderArticle() {
   const article = document.getElementById("reader-article");
-  let html = state.currentPaper.rendered_html || "";
+  const blankBox = document.getElementById("reader-untranslated-blank");
+  const p = state.currentPaper;
+  if (!p) return;
+
+  const translated = isPaperTranslated(p);
+
+  // Requirement 3: When viewing Chinese ("zh") and user has NOT confirmed translation yet -> show blank state!
+  if (state.readerLang === "zh" && !translated) {
+    article.innerHTML = "";
+    article.classList.add("hidden");
+    blankBox?.classList.remove("hidden");
+    return;
+  }
+
+  blankBox?.classList.add("hidden");
+  article.classList.remove("hidden");
+
+  let html = "";
+  if (state.readerLang === "en") {
+    if (p.rendered_html_en) {
+      html = p.rendered_html_en;
+    } else if (p.raw_chunks && p.raw_chunks.length > 0) {
+      html = window.buildEnglishOriginalHtml({
+        metadata: { title: p.title_en, authors: p.authors, journal: p.journal, year: p.year, doi: p.doi },
+        graphical_abstract: p.graphical_abstract,
+        main_figures: p.raw_main_figures || [],
+        supp_figures: p.raw_supp_figures || [],
+        supp_movies: p.supp_movies || [],
+        chunks: p.raw_chunks
+      });
+    } else {
+      html = window.buildMetadataOnlyEnglishHtml(p);
+    }
+  } else {
+    html = p.rendered_html_zh || p.rendered_html || "";
+  }
 
   // If the imported paper had supp_movies metadata not yet rendered at bottom, append them cleanly
-  const movies = state.currentPaper.supp_movies || [];
+  const movies = p.supp_movies || [];
   if (movies.length > 0 && !html.includes("video-S1") && !html.includes("Supplementary Multimedia")) {
     html += `<section id="sec-supp-movies" class="paper-section">
       <h2>Supplementary Videos / Movies（补充视频 · 保留原版英文图注）</h2>
@@ -1227,8 +1663,8 @@ function renderReaderArticle() {
           <h4>🎬 ${escapeHtml(mv.label)}</h4>
           ${mv.file
             ? `<video controls preload="metadata" src="${mv.file}"></video>`
-            : (state.currentPaper.doi
-                ? `<p style="font-size:0.84rem;"><a href="https://doi.org/${encodeURIComponent(state.currentPaper.doi)}" target="_blank" rel="noopener">🔗 前往原刊在线播放 ${escapeHtml(mv.label)} ↗</a></p>`
+            : (p.doi
+                ? `<p style="font-size:0.84rem;"><a href="https://doi.org/${encodeURIComponent(p.doi)}" target="_blank" rel="noopener">🔗 前往原刊在线播放 ${escapeHtml(mv.label)} ↗</a></p>`
                 : "")}
           <p style="font-size:0.86rem;margin:6px 0 0;">${escapeHtml(mv.caption_en)}</p>
         </div>
@@ -1321,6 +1757,17 @@ function bindReaderAndAnnotations() {
   const toolbar = document.getElementById("selection-toolbar");
   const article = document.getElementById("reader-article");
 
+  // Language Switcher ([ 中文 | 英文 ]) & On-Demand Translate buttons in Reader
+  document.querySelectorAll("#reader-lang-switch .lang-seg-btn").forEach(btn => {
+    btn.addEventListener("click", () => setReaderLanguage(btn.dataset.lang));
+  });
+  document.getElementById("btn-reader-translate-now")?.addEventListener("click", () => {
+    if (state.currentPaper) translateExistingPaperById(state.currentPaper.id);
+  });
+  document.getElementById("btn-blank-confirm-translate")?.addEventListener("click", () => {
+    if (state.currentPaper) translateExistingPaperById(state.currentPaper.id);
+  });
+
   // Pin mode toggle button
   const pinBtn = document.getElementById("btn-toggle-pin-mode");
   pinBtn.addEventListener("click", () => {
@@ -1358,6 +1805,7 @@ function bindReaderAndAnnotations() {
       }
 
       state.pendingSelection = {
+        lang: state.readerLang,
         blockId: blockEl ? blockEl.dataset.blockId : null,
         startOffset,
         endOffset,
@@ -1536,6 +1984,7 @@ async function persistAnnotations() {
 
 function applyAllAnnotationsToDOM() {
   const article = document.getElementById("reader-article");
+  if (article.classList.contains("hidden")) return;
   let pinIdx = 1;
   for (const ann of state.annotations) {
     if (ann.type === "pin") {
@@ -1556,6 +2005,8 @@ function applyAllAnnotationsToDOM() {
       }
       continue;
     }
+
+    if ((ann.lang || "zh") !== state.readerLang) continue;
 
     // Text highlight wrapping by blockId + text offset (fallback to quote search)
     let block = ann.blockId ? article.querySelector(`[data-block-id="${CSS.escape(ann.blockId)}"]`) : null;
@@ -1658,6 +2109,10 @@ function renderAnnotationsList() {
     `;
 
     card.addEventListener("click", () => {
+      const targetLang = ann.lang || "zh";
+      if (ann.type !== "pin" && state.readerLang !== targetLang) {
+        setReaderLanguage(targetLang);
+      }
       const target = document.querySelector(`[data-ann-id="${CSS.escape(ann.id)}"]`);
       if (target) {
         target.scrollIntoView({ behavior: "smooth", block: "center" });
