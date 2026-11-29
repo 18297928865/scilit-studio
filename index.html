@@ -37,11 +37,13 @@
 
     <div class="topbar-right">
       <button id="btn-open-upload" class="btn btn-primary">➕ 拖入/上传 PDF 自动精译</button>
+      <button id="btn-profile-switch" class="btn btn-outline btn-sm" title="多用户本地隔离：每个人拥有独立的文献库、批注与 API Key，互不可见">
+        🔒 空间：<span id="active-profile-name">默认个人空间</span>
+      </button>
       <button id="btn-ai-status" class="ai-badge" title="点击切换或配置 AI 模型引擎">
         <span class="dot" id="ai-status-dot"></span>
         <span id="ai-status-label">正在检测 AI 引擎...</span>
       </button>
-      <button id="btn-sync-github" class="btn btn-ghost hidden" title="将新增翻译与文献库同步推送到 GitHub Pages">🚀 同步 GitHub</button>
       <button id="btn-open-settings" class="btn btn-ghost" title="AI 引擎与模型接入设置">⚙️ AI 设置</button>
       <button id="btn-theme-toggle" class="btn btn-icon" title="切换深色/浅色主题">🌗</button>
     </div>
@@ -127,8 +129,13 @@
           </thead>
           <tbody id="zotero-tbody"></tbody>
         </table>
-        <div id="library-empty-state" class="empty-state hidden">
-          <p>当前筛选条件下暂无文献，快拖入一篇 PDF 试试吧！</p>
+        <div id="library-empty-state" class="empty-state hidden" style="padding:48px 28px;text-align:center;line-height:1.75;">
+          <div style="font-size:2.2rem;margin-bottom:8px;">🔒📚</div>
+          <h3 style="margin:0 0 8px;color:var(--text);">您的私人独立文献库已就绪（与他人 100% 隔离）</h3>
+          <p class="text-muted" style="max-width:560px;margin:0 auto;">
+            本网站采用<strong>端侧私有存储架构</strong>：您上传的 PDF、逐字译文、高亮批注、Recheck 修改及 API Key <strong>仅保存在您当前设备的本地空间中</strong>，绝不会上传至公共共享库，任何其他访客均无法看到您的文献或修改。<br/>
+            👉 直接将任意论文 PDF 拖放到上方虚线框，即可生成您的第一篇精译文献！
+          </p>
         </div>
       </div>
     </main>
@@ -146,6 +153,7 @@
           <div class="inspector-btn-row">
             <button id="insp-btn-recheck" class="btn btn-outline btn-sm" title="自检并修复漏译段落或显示不全的插图">🔍 Recheck 修复</button>
             <button id="insp-btn-export-html" class="btn btn-outline btn-sm" title="下载包含全部插图与批注的单文件网页">💾 导出独立网页</button>
+            <button id="insp-btn-publish-single" class="btn btn-outline btn-sm hidden" title="仅将这一篇译文（不含私人批注与聊天记录）发布为独立的 GitHub Pages 网页">🚀 单篇发 GitHub</button>
             <a id="insp-btn-github-url" href="#" target="_blank" rel="noopener" class="btn btn-outline btn-sm hidden">🌐 已发布网页</a>
             <button id="insp-btn-delete" class="btn btn-danger-ghost btn-sm" title="从文献库删除">🗑️ 删除</button>
           </div>

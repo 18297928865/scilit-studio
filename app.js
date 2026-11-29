@@ -8,11 +8,24 @@
  * 5. Dual-Mode Storage (Local FastAPI Disk + Browser IndexedDB) & Standalone HTML Export
  */
 
-/* ====================== IndexedDB Helper for Browser Mode ====================== */
-const IDB_NAME = "scilit_studio_db_v1";
+/* ====================== Per-User Isolated IndexedDB & Profile Helper ====================== */
+function getActiveProfile() {
+  return localStorage.getItem("scilit_active_profile") || "default";
+}
+
+function getProfileDBName() {
+  const prof = getActiveProfile();
+  return prof === "default" ? "scilit_studio_db_v1" : `scilit_studio_db_v1__${prof}`;
+}
+
+function getCollectionsStorageKey() {
+  const prof = getActiveProfile();
+  return prof === "default" ? "scilit_collections_v1" : `scilit_collections_v1__${prof}`;
+}
+
 function openIDB() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 1);
+    const req = indexedDB.open(getProfileDBName(), 1);
     req.onupgradeneeded = e => {
       const db = e.target.result;
       if (!db.objectStoreNames.contains("papers")) db.createObjectStore("papers", { keyPath: "id" });
@@ -67,7 +80,7 @@ async function idbDelete(storeName, key) {
 /* ====================== Application State ====================== */
 const state = {
   catalog: [],
-  customCollections: JSON.parse(localStorage.getItem("scilit_collections_v1") || '["皮肤与干细胞稳态","神经发育与环路","睡眠与昼夜节律","化学生物学与肿瘤","组会待汇报"]'),
+  customCollections: JSON.parse(localStorage.getItem(getCollectionsStorageKey()) || '["皮肤与干细胞稳态","神经发育与环路","睡眠与昼夜节律","化学生物学与肿瘤","组会待汇报"]'),
   activeCollection: "__ALL__",
   activeTag: "",
   searchQuery: "",
@@ -168,12 +181,14 @@ function updateAIBadgeUI() {
   const cfg = ai.getActiveConfig();
   const dot = document.getElementById("ai-status-dot");
   const label = document.getElementById("ai-status-label");
-  const syncBtn = document.getElementById("btn-sync-github");
-
-  if (ai.serverOnline && ai.ghAvailable) {
-    syncBtn.classList.remove("hidden");
-  } else {
-    syncBtn.classList.add("hidden");
+  const profEl = document.getElementById("active-profile-name");
+  if (profEl) {
+    const prof = getActiveProfile();
+    profEl.textContent = prof === "default" ? "默认个人空间" : prof;
+  }
+  const pubSingleBtn = document.getElementById("insp-btn-publish-single");
+  if (pubSingleBtn) {
+    pubSingleBtn.classList.toggle("hidden", !(ai.serverOnline && ai.ghAvailable && getActiveProfile() === "default"));
   }
 
   if (cfg.provider === "antigravity" && ai.antigravityReady) {
@@ -200,19 +215,17 @@ function switchWorkspaceView(viewName) {
 
 /* ====================== Library Catalog Loading & Zotero UI ====================== */
 async function loadLibraryCatalog() {
+  // Strict per-user isolation:
+  // - Online GitHub Pages visitors NEVER load any shared server/repo catalog — each browser only sees its own IndexedDB!
+  // - Even on localhost, only the owner's "default" profile reads the local disk library/!
   let serverPapers = [];
-  if (window.scilitAI.serverOnline) {
+  if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
     try {
       const r = await fetch("/api/library");
       if (r.ok) {
         const d = await r.json();
         serverPapers = d.papers || [];
       }
-    } catch (_) {}
-  } else {
-    try {
-      const r = await fetch("./library/catalog.json");
-      if (r.ok) serverPapers = await r.json();
     } catch (_) {}
   }
 
@@ -240,7 +253,7 @@ async function loadLibraryCatalog() {
   }
 
   // Apply deleted IDs in browser mode
-  const deletedIds = new Set(JSON.parse(localStorage.getItem("scilit_deleted_ids") || "[]"));
+  const deletedIds = new Set(JSON.parse(localStorage.getItem("scilit_deleted_ids__" + getActiveProfile()) || "[]"));
   state.catalog = Array.from(mergedMap.values()).filter(p => !deletedIds.has(p.id));
 
   // Ensure collections include all paper collections
@@ -454,7 +467,7 @@ async function persistMetaUpdate(paperId, updates) {
     Object.assign(localPaper, updates);
     await idbPut("papers", localPaper);
   }
-  if (window.scilitAI.serverOnline) {
+  if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
     try {
       await fetch(`/api/library/${encodeURIComponent(paperId)}/meta`, {
         method: "PUT",
@@ -480,7 +493,7 @@ function bindLibraryEvents() {
       const clean = name.trim();
       if (!state.customCollections.includes(clean)) {
         state.customCollections.push(clean);
-        localStorage.setItem("scilit_collections_v1", JSON.stringify(state.customCollections));
+        localStorage.setItem(getCollectionsStorageKey(), JSON.stringify(state.customCollections));
       }
       state.activeCollection = clean;
       renderCollectionsAndTags();
@@ -522,7 +535,7 @@ function bindLibraryEvents() {
     };
     if (updates.collection && !state.customCollections.includes(updates.collection)) {
       state.customCollections.push(updates.collection);
-      localStorage.setItem("scilit_collections_v1", JSON.stringify(state.customCollections));
+      localStorage.setItem(getCollectionsStorageKey(), JSON.stringify(state.customCollections));
     }
     await persistMetaUpdate(state.selectedPaperId, updates);
     renderCollectionsAndTags();
@@ -544,12 +557,12 @@ function bindLibraryEvents() {
     const delId = state.selectedPaperId;
     await idbDelete("papers", delId);
     await idbDelete("annotations", delId);
-    if (window.scilitAI.serverOnline) {
+    if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
       try { await fetch(`/api/library/${encodeURIComponent(delId)}`, { method: "DELETE" }); } catch (_) {}
     } else {
-      const deleted = JSON.parse(localStorage.getItem("scilit_deleted_ids") || "[]");
+      const deleted = JSON.parse(localStorage.getItem("scilit_deleted_ids__" + getActiveProfile()) || "[]");
       deleted.push(delId);
-      localStorage.setItem("scilit_deleted_ids", JSON.stringify(deleted));
+      localStorage.setItem("scilit_deleted_ids__" + getActiveProfile(), JSON.stringify(deleted));
     }
     state.selectedPaperId = null;
     await loadLibraryCatalog();
@@ -581,23 +594,51 @@ function bindTopBarAndModals() {
     if (e.key === "Escape") lb.classList.add("hidden");
   });
 
-  // Sync GitHub button
-  document.getElementById("btn-sync-github").addEventListener("click", async () => {
-    const btn = document.getElementById("btn-sync-github");
+  // Profile isolation switcher (for shared lab PCs) & Safe single-paper GitHub publisher
+  document.getElementById("btn-profile-switch")?.addEventListener("click", async () => {
+    const cur = getActiveProfile();
+    const next = prompt(
+      `🔒 个人隐私空间切换（适用于多人共用同一台电脑时完全隔离各自的文献库、批注和 API Key）\n\n当前空间：${cur === "default" ? "default (默认个人空间)" : cur}\n请输入要切换或新建的个人空间名称（输入 default 回到默认空间）：`,
+      cur
+    );
+    if (!next || !next.trim()) return;
+    const clean = next.trim();
+    localStorage.setItem("scilit_active_profile", clean);
+    window.scilitAI.settings = window.scilitAI.loadSettings();
+    state.customCollections = JSON.parse(localStorage.getItem(getCollectionsStorageKey()) || '["组会待汇报"]');
+    state.selectedPaperId = null;
+    state.currentPaper = null;
+    document.getElementById("tab-btn-reader").disabled = true;
+    switchWorkspaceView("library");
+    updateAIBadgeUI();
+    await loadLibraryCatalog();
+  });
+
+  document.getElementById("insp-btn-publish-single")?.addEventListener("click", async () => {
+    if (!state.selectedPaperId) return;
+    const p = state.catalog.find(x => x.id === state.selectedPaperId);
+    const defaultRepo = `paper-${state.selectedPaperId.slice(0, 26)}`;
+    const repoName = prompt(
+      `🚀 将《${p?.title_zh || p?.title_en}》单独发布为一个独立的 GitHub Pages 网页（仅导出干净译文与插图，不包含您的其他文献、私人批注与聊天记录）：\n\n请输入目标 GitHub 仓库名：`,
+      defaultRepo
+    );
+    if (!repoName || !repoName.trim()) return;
+    const btn = document.getElementById("insp-btn-publish-single");
     const orig = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "⏳ 正在推送...";
+    btn.textContent = "⏳ 发布中...";
     try {
-      const r = await fetch("/api/sync-github", {
+      const r = await fetch(`/api/library/${encodeURIComponent(state.selectedPaperId)}/publish-single`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({})
+        body: JSON.stringify({ repo_name: repoName.trim() })
       });
       const d = await r.json();
-      if (!r.ok) throw new Error(d.detail || "同步失败");
-      alert(`✅ 已成功同步文献库到 GitHub 仓库！\n${d.remote || ""}`);
+      if (!r.ok) throw new Error(d.detail || "发布失败");
+      await loadLibraryCatalog();
+      alert(`✅ 已单独发布至独立网页：\n${d.pages_url}`);
     } catch (err) {
-      alert("GitHub 同步提示：" + err.message);
+      alert("单篇发布失败：" + err.message);
     } finally {
       btn.disabled = false;
       btn.textContent = orig;
@@ -856,7 +897,7 @@ async function runFullAutoTranslation() {
     let paperId = `paper-${Date.now().toString(36)}`;
     let parsed = null;
 
-    if (window.scilitAI.serverOnline) {
+    if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
       const fd = new FormData();
       fd.append("main_pdf", state.stagedMainPdf);
       for (const sf of state.stagedSuppPdfs) fd.append("supp_pdfs", sf);
@@ -1087,7 +1128,7 @@ async function runFullAutoTranslation() {
     };
 
     await idbPut("papers", paperRecord);
-    if (window.scilitAI.serverOnline) {
+    if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
       await fetch(`/api/library/${encodeURIComponent(paperId)}/save`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1131,7 +1172,7 @@ async function openPaperInReader(paperId) {
   let anns = (await idbGet("annotations", paperId))?.annotations || null;
   let chat = (await idbGet("chats", paperId))?.chat_history || null;
 
-  if (window.scilitAI.serverOnline) {
+  if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
     try {
       const r = await fetch(`/api/library/${encodeURIComponent(paperId)}`);
       if (r.ok) {
@@ -1474,7 +1515,7 @@ async function persistAnnotations() {
   if (!state.currentPaper) return;
   const pid = state.currentPaper.id;
   await idbPut("annotations", { paper_id: pid, annotations: state.annotations });
-  if (window.scilitAI.serverOnline) {
+  if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
     try {
       await fetch(`/api/library/${encodeURIComponent(pid)}/annotations`, {
         method: "POST",
@@ -1799,7 +1840,7 @@ async function persistChatHistory() {
   if (!state.currentPaper) return;
   const pid = state.currentPaper.id;
   await idbPut("chats", { paper_id: pid, chat_history: state.chatHistory });
-  if (window.scilitAI.serverOnline) {
+  if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
     try {
       await fetch(`/api/library/${encodeURIComponent(pid)}/chat-history`, {
         method: "POST",

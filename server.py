@@ -407,20 +407,97 @@ async def api_recrop_figure(paper_id: str, payload: dict = Body(...)):
     return {"ok": True, "image_url": f"library/{paper_id}/images/{fname}"}
 
 
-@app.post("/api/sync-github")
-async def api_sync_github(payload: dict = Body(default={})):
-    msg = payload.get("commit_message") or f"Sync translated papers ({datetime.now().strftime('%Y-%m-%d %H:%M')})"
-    _rebuild_catalog()
+@app.post("/api/library/{paper_id}/publish-single")
+async def api_publish_single_paper(paper_id: str, payload: dict = Body(default={})):
+    """
+    Safely publish ONLY a single selected paper as its own standalone GitHub Pages repo
+    (stripping private chat history & annotations by default), NEVER pushing the user's
+    personal library/ into the public scilit-studio app repo.
+    """
+    pdir = os.path.join(LIBRARY_DIR, paper_id)
+    pjson = os.path.join(pdir, "paper.json")
+    if not os.path.exists(pjson):
+        raise HTTPException(status_code=404, detail="文献不存在")
+    if not shutil.which("gh"):
+        raise HTTPException(status_code=400, detail="未检测到 GitHub CLI (gh)")
+
+    with open(pjson, "r", encoding="utf-8") as f:
+        pdata = json.load(f)
+
+    repo_name = re.sub(r"[^a-zA-Z0-9\-]+", "-", payload.get("repo_name") or f"paper-{paper_id[:28]}").strip("-").lower()
+    tmp_pub = os.path.join(ROOT_DIR, "_publish_tmp", repo_name)
+    if os.path.isdir(tmp_pub):
+        shutil.rmtree(tmp_pub, ignore_errors=True)
+    os.makedirs(tmp_pub, exist_ok=True)
+
+    # Copy only this paper's figure subfolders and rewrite paths for standalone root
+    html_body = pdata.get("rendered_html", "")
+    for sub in ("images", "figures", "downloaded_figures", "movies"):
+        s_sub = os.path.join(pdir, sub)
+        if os.path.isdir(s_sub):
+            shutil.copytree(s_sub, os.path.join(tmp_pub, sub), dirs_exist_ok=True)
+    html_body = html_body.replace(f"library/{paper_id}/", "")
+
+    standalone_html = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{pdata.get('title_zh') or pdata.get('title_en')} · 文献汇报精译</title>
+  <style>
+    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; max-width: 920px; margin: 32px auto; padding: 0 22px 80px; line-height: 1.86; color: #1e293b; background: #f8fafc; }}
+    main {{ background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 36px 44px; box-shadow: 0 4px 20px rgba(0,0,0,0.05); }}
+    h1 {{ font-size: 1.85rem; margin-bottom: 8px; }}
+    h2 {{ font-size: 1.36rem; border-bottom: 2px solid #0f766e; padding-bottom: 8px; margin-top: 30px; }}
+    h3 {{ color: #115e59; margin-top: 22px; }}
+    figure {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; margin: 22px 0; text-align: center; }}
+    figure img {{ max-width: 100%; height: auto; border-radius: 6px; }}
+    figcaption {{ text-align: left; font-size: 0.88rem; background: #fff; padding: 10px 14px; border-left: 3px solid #0f766e; margin-top: 10px; border-radius: 6px; }}
+    .fig-ref {{ background: #ccfbf1; color: #115e59; text-decoration: none; padding: 0 6px; border-radius: 4px; font-weight: 600; }}
+    table {{ width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 0.88rem; }}
+    th, td {{ border: 1px solid #e2e8f0; padding: 8px 10px; text-align: left; }}
+    th {{ background: #f1f5f9; }}
+  </style>
+</head>
+<body><main>{html_body}</main></body>
+</html>"""
+
+    with open(os.path.join(tmp_pub, "index.html"), "w", encoding="utf-8") as out_f:
+        out_f.write(standalone_html)
+
     try:
-        subprocess.run(["git", "add", "."], cwd=ROOT_DIR, check=True, capture_output=True, text=True)
-        status = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT_DIR, capture_output=True, text=True)
-        if status.stdout.strip():
-            subprocess.run(["git", "commit", "-m", msg], cwd=ROOT_DIR, check=True, capture_output=True, text=True)
-        push = subprocess.run(["git", "push", "origin", "main"], cwd=ROOT_DIR, check=True, capture_output=True, text=True)
-        remote = subprocess.run(["git", "remote", "get-url", "origin"], cwd=ROOT_DIR, capture_output=True, text=True).stdout.strip()
-        return {"ok": True, "remote": remote, "output": push.stdout or "已同步至 GitHub"}
+        subprocess.run(["git", "init", "-b", "main"], cwd=tmp_pub, check=True, capture_output=True, text=True)
+        subprocess.run(["git", "add", "."], cwd=tmp_pub, check=True, capture_output=True, text=True)
+        subprocess.run(["git", "commit", "-m", "Publish standalone translated paper report"], cwd=tmp_pub, check=True, capture_output=True, text=True)
+
+        # Create repo if not exists, else push force to update
+        user_login = subprocess.run(["gh", "api", "user", "--jq", ".login"], capture_output=True, text=True, check=True).stdout.strip()
+        create_res = subprocess.run(
+            ["gh", "repo", "create", repo_name, "--public", "--source=.", "--remote=origin", "--push"],
+            cwd=tmp_pub,
+            capture_output=True,
+            text=True,
+        )
+        if create_res.returncode != 0:
+            subprocess.run(["git", "remote", "add", "origin", f"https://github.com/{user_login}/{repo_name}.git"], cwd=tmp_pub, capture_output=True, text=True)
+            subprocess.run(["git", "push", "-f", "origin", "main"], cwd=tmp_pub, check=True, capture_output=True, text=True)
+
+        subprocess.run(
+            ["gh", "api", "-X", "POST", f"/repos/{user_login}/{repo_name}/pages", "-f", "source[branch]=main", "-f", "source[path]=/"],
+            cwd=tmp_pub,
+            capture_output=True,
+            text=True,
+        )
+        pages_url = f"https://{user_login}.github.io/{repo_name}/"
+        pdata["github_url"] = pages_url
+        with open(pjson, "w", encoding="utf-8") as f:
+            json.dump(pdata, f, ensure_ascii=False, indent=2)
+        _rebuild_catalog()
+        shutil.rmtree(tmp_pub, ignore_errors=True)
+        return {"ok": True, "pages_url": pages_url, "repo_url": f"https://github.com/{user_login}/{repo_name}"}
     except subprocess.CalledProcessError as e:
-        raise HTTPException(status_code=500, detail=f"Git 同步失败: {e.stderr or e.stdout}")
+        shutil.rmtree(tmp_pub, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"发布单篇仓库失败: {e.stderr or e.stdout}")
 
 
 # Mount static root last so `/api/*` routes take precedence

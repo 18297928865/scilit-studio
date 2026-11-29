@@ -145,9 +145,14 @@ class SciLitAIClient {
     this.settings = this.loadSettings();
   }
 
+  _settingsKey() {
+    const prof = localStorage.getItem("scilit_active_profile") || "default";
+    return prof === "default" ? "scilit_ai_settings_v1" : `scilit_ai_settings_v1__${prof}`;
+  }
+
   loadSettings() {
     try {
-      const raw = localStorage.getItem("scilit_ai_settings_v1");
+      const raw = localStorage.getItem(this._settingsKey());
       if (raw) return JSON.parse(raw);
     } catch (_) {}
     return {
@@ -160,7 +165,7 @@ class SciLitAIClient {
 
   saveSettings(next) {
     this.settings = { ...this.settings, ...next };
-    localStorage.setItem("scilit_ai_settings_v1", JSON.stringify(this.settings));
+    localStorage.setItem(this._settingsKey(), JSON.stringify(this.settings));
   }
 
   async probeEnvironment() {
