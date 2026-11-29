@@ -70,14 +70,43 @@ window.SCILIT_PROMPTS = {
 请用清晰、严谨的中文 Markdown 解答用户关于本文实验设计、图注符号含义、缩略语、分子机制或汇报答辩的任何问题。`
 };
 
+window.ANTIGRAVITY_DEFAULT_MODELS = [
+  { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)", group: "Gemini 4 系列" },
+  { id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)", group: "Gemini 4 系列" },
+  { id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)", group: "Gemini 4 系列" },
+  { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)", group: "Gemini 4 系列" },
+  { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)", group: "Gemini 4 系列" },
+  { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)", group: "Gemini 4 系列" },
+  { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)", group: "Gemini 4 系列" },
+  { id: "gemini-4-argon-high", label: "Gemini 4 Argon (High)", group: "Gemini 4 系列" },
+  { id: "gemini-4-argon-medium", label: "Gemini 4 Argon (Medium)", group: "Gemini 4 系列" },
+  { id: "gemini-4-argon-low", label: "Gemini 4 Argon (Low)", group: "Gemini 4 系列" },
+  { id: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)", group: "Gemini 4 系列" },
+  { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)", group: "Gemini 4 系列" },
+  { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)", group: "Gemini 4 系列" },
+  { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)", group: "Gemini 4 系列" },
+  { id: "gemini-3.8-flash-high", label: "Gemini 3.8 Flash (High)", group: "Gemini 3.8 / 3.5 Flash 系列" },
+  { id: "gemini-3.8-flash-medium", label: "Gemini 3.8 Flash (Medium)", group: "Gemini 3.8 / 3.5 Flash 系列" },
+  { id: "gemini-3.8-flash-low", label: "Gemini 3.8 Flash (Low)", group: "Gemini 3.8 / 3.5 Flash 系列" },
+  { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite", group: "Gemini 3.8 / 3.5 Flash 系列" },
+  { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)", group: "Claude 5.5 系列" },
+  { id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)", group: "Claude 5.5 系列" },
+  { id: "claude-opus-5-5-low", label: "Claude Opus 5.5 (Low)", group: "Claude 5.5 系列" },
+  { id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)", group: "Claude 5.5 系列" },
+  { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)", group: "Claude 5.5 系列" },
+  { id: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5 (Low)", group: "Claude 5.5 系列" },
+  { id: "gpt-oss-120b-medium", label: "GPT-OSS 120B (Medium)", group: "GPT-OSS 系列" }
+];
+
 window.AI_PROVIDERS_CATALOG = {
   antigravity: {
     name: "⚡ 本机 Antigravity 直连（免配置 Key）",
     localOnly: true,
     baseUrl: "",
-    defaultModel: "flash",
-    models: ["flash", "pro", "flash_lite"],
-    hint: "直接调用本机正在运行的 Antigravity 服务，无需填写任何 API Key（仅限本机模式可用）。"
+    defaultModel: "gemini-4-carbon-medium",
+    models: window.ANTIGRAVITY_DEFAULT_MODELS.map(m => m.id),
+    modelOptions: window.ANTIGRAVITY_DEFAULT_MODELS,
+    hint: "与您本机 Antigravity 客户端内的模型菜单 1:1 完全同步对应，无需任何 API Key。"
   },
   deepseek: {
     name: "DeepSeek（深度求索）",
@@ -184,12 +213,22 @@ class SciLitAIClient {
         this.serverOnline = !!data.local_backend;
         this.antigravityReady = !!(data.antigravity && data.antigravity.available);
         this.ghAvailable = !!data.gh_available;
+        if (data.antigravity?.model_options?.length) {
+          const defaultGroupMap = Object.fromEntries(window.ANTIGRAVITY_DEFAULT_MODELS.map(m => [m.id, m.group]));
+          window.AI_PROVIDERS_CATALOG.antigravity.modelOptions = data.antigravity.model_options.map(m => ({
+            id: m.id,
+            label: m.label,
+            group: defaultGroupMap[m.id] || (m.id.startsWith("claude") ? "Claude 系列" : m.id.startsWith("gemini-4") ? "Gemini 4 系列" : m.id.startsWith("gemini") ? "Gemini Flash 系列" : "其他可选模型")
+          }));
+          window.AI_PROVIDERS_CATALOG.antigravity.models = data.antigravity.model_options.map(m => m.id);
+        }
         // If running on host machine with Antigravity ready and user hasn't explicitly overridden away from antigravity:
         if (this.antigravityReady && !localStorage.getItem("scilit_user_chose_external")) {
           this.settings.provider = "antigravity";
-          this.settings.model = this.settings.model && ["flash", "pro", "flash_lite"].includes(this.settings.model)
-            ? this.settings.model
-            : "flash";
+          const validIds = window.AI_PROVIDERS_CATALOG.antigravity.models;
+          if (!this.settings.model || !validIds.includes(this.settings.model)) {
+            this.settings.model = "gemini-4-carbon-medium";
+          }
         }
       }
     } catch (_) {
@@ -206,10 +245,17 @@ class SciLitAIClient {
   getActiveConfig() {
     const p = this.settings.provider || "deepseek";
     const cat = window.AI_PROVIDERS_CATALOG[p] || window.AI_PROVIDERS_CATALOG.custom;
+    const modelId = this.settings.model || cat.defaultModel;
+    let modelLabel = modelId;
+    if (p === "antigravity" && cat.modelOptions) {
+      const hit = cat.modelOptions.find(m => m.id === modelId);
+      if (hit) modelLabel = hit.label;
+    }
     return {
       provider: p,
       providerName: cat.name,
-      model: this.settings.model || cat.defaultModel,
+      model: modelId,
+      modelLabel,
       baseUrl: (this.settings.baseUrl || cat.baseUrl || "").replace(/\/+$/, ""),
       apiKey: (this.settings.apiKeys && this.settings.apiKeys[p]) || ""
     };

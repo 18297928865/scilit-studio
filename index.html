@@ -412,9 +412,16 @@
           <input type="text" id="setting-baseurl" class="insp-input" placeholder="https://api.deepseek.com/v1" />
         </div>
 
-        <label style="margin-top:10px;">模型名称（可从预设选择或直接输入任意模型 ID）</label>
-        <input type="text" id="setting-model" class="insp-input" list="model-datalist" />
-        <datalist id="model-datalist"></datalist>
+        <div id="setting-agy-model-box" class="hidden">
+          <label style="margin-top:10px;">选择 Antigravity 模型（与您客户端内模型列表 1:1 完全一致）</label>
+          <select id="setting-agy-model-select" class="insp-input"></select>
+        </div>
+
+        <div id="setting-ext-model-box">
+          <label style="margin-top:10px;">模型名称（可从预设选择或直接输入任意模型 ID）</label>
+          <input type="text" id="setting-model" class="insp-input" list="model-datalist" />
+          <datalist id="model-datalist"></datalist>
+        </div>
 
         <div class="modal-footer" style="margin-top:18px;">
           <button id="btn-test-ai" class="btn btn-outline">🔌 测试连通性</button>

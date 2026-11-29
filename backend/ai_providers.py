@@ -17,11 +17,57 @@ from typing import AsyncGenerator
 import requests
 
 
+ANTIGRAVITY_MODEL_OPTIONS = [
+    {"id": "gemini-4-carbon-high", "label": "Gemini 4 Carbon (High)"},
+    {"id": "gemini-4-carbon-medium", "label": "Gemini 4 Carbon (Medium)"},
+    {"id": "gemini-4-carbon-low", "label": "Gemini 4 Carbon (Low)"},
+    {"id": "gemini-4-neon-xhigh", "label": "Gemini 4 Neon (XHigh)"},
+    {"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"},
+    {"id": "gemini-4-neon-medium", "label": "Gemini 4 Neon (Medium)"},
+    {"id": "gemini-4-neon-low", "label": "Gemini 4 Neon (Low)"},
+    {"id": "gemini-4-argon-high", "label": "Gemini 4 Argon (High)"},
+    {"id": "gemini-4-argon-medium", "label": "Gemini 4 Argon (Medium)"},
+    {"id": "gemini-4-argon-low", "label": "Gemini 4 Argon (Low)"},
+    {"id": "gemini-4-hydrogen-xhigh", "label": "Gemini 4 Hydrogen (XHigh)"},
+    {"id": "gemini-4-hydrogen-high", "label": "Gemini 4 Hydrogen (High)"},
+    {"id": "gemini-4-hydrogen-medium", "label": "Gemini 4 Hydrogen (Medium)"},
+    {"id": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (Low)"},
+    {"id": "gemini-3.8-flash-high", "label": "Gemini 3.8 Flash (High)"},
+    {"id": "gemini-3.8-flash-medium", "label": "Gemini 3.8 Flash (Medium)"},
+    {"id": "gemini-3.8-flash-low", "label": "Gemini 3.8 Flash (Low)"},
+    {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash Lite"},
+    {"id": "claude-opus-5-5-high", "label": "Claude Opus 5.5 (High)"},
+    {"id": "claude-opus-5-5-medium", "label": "Claude Opus 5.5 (Medium)"},
+    {"id": "claude-opus-5-5-low", "label": "Claude Opus 5.5 (Low)"},
+    {"id": "claude-sonnet-5-5-high", "label": "Claude Sonnet 5.5 (High)"},
+    {"id": "claude-sonnet-5-5-medium", "label": "Claude Sonnet 5.5 (Medium)"},
+    {"id": "claude-sonnet-5-5-low", "label": "Claude Sonnet 5.5 (Low)"},
+    {"id": "gpt-oss-120b-medium", "label": "GPT-OSS 120B (Medium)"},
+]
+
+ANTIGRAVITY_LABEL_TO_ID = {m["label"].lower(): m["id"] for m in ANTIGRAVITY_MODEL_OPTIONS}
+
+
+def format_antigravity_model_label(model_id: str) -> str:
+    for m in ANTIGRAVITY_MODEL_OPTIONS:
+        if m["id"] == model_id:
+            return m["label"]
+    # Auto-prettify any future model ID released by Antigravity (e.g. "gemini-4-xenon-high" -> "Gemini 4 Xenon (High)")
+    parts = model_id.split("-")
+    if len(parts) >= 3 and parts[-1] in ("low", "medium", "high", "xhigh"):
+        effort = "XHigh" if parts[-1] == "xhigh" else parts[-1].capitalize()
+        base = " ".join(p.upper() if p in ("gpt", "oss") else p.capitalize() for p in parts[:-1])
+        base = base.replace("Claude Opus 5 5", "Claude Opus 5.5").replace("Claude Sonnet 5 5", "Claude Sonnet 5.5")
+        return f"{base} ({effort})"
+    return model_id
+
+
 PROVIDER_DEFAULTS = {
     "antigravity": {
         "name": "本机 Antigravity 直连 (免 Key)",
-        "default_model": "flash",
-        "models": ["flash", "pro", "flash_lite"],
+        "default_model": "gemini-4-carbon-medium",
+        "models": [m["id"] for m in ANTIGRAVITY_MODEL_OPTIONS],
+        "model_options": ANTIGRAVITY_MODEL_OPTIONS,
     },
     "deepseek": {
         "name": "DeepSeek (深度求索)",
@@ -110,12 +156,39 @@ def get_antigravity_connection_info(runtime_file: str | None = None) -> dict:
         )
         with urllib.request.urlopen(req, timeout=3) as r:
             if r.status == 200:
+                # Dynamically discover live available models from ConversationService so new Antigravity releases auto-appear!
+                live_options = list(ANTIGRAVITY_MODEL_OPTIONS)
+                known_ids = {m["id"] for m in live_options}
+                try:
+                    probe_req = urllib.request.Request(
+                        f"http://{fast_addr}/product.v1.ConversationService/CreateConversation",
+                        data=json.dumps({"model": "__scilit_list_models__"}).encode("utf-8"),
+                        headers={
+                            "Content-Type": "application/json",
+                            "Connect-Protocol-Version": "1",
+                            "x-antigravity-csrf-token": token,
+                        },
+                        method="POST",
+                    )
+                    urllib.request.urlopen(probe_req, timeout=2)
+                except urllib.error.HTTPError as he:
+                    err_body = he.read().decode("utf-8", errors="ignore")
+                    if "available models:" in err_body:
+                        raw_list = err_body.split("available models:", 1)[1].split("(error ID:", 1)[0]
+                        for mid in [x.strip().rstrip('"}') for x in raw_list.split(",")]:
+                            if mid and "tiered" not in mid and mid not in known_ids:
+                                known_ids.add(mid)
+                                live_options.append({"id": mid, "label": format_antigravity_model_label(mid)})
+                except Exception:
+                    pass
+
                 return {
                     "available": True,
                     "mode": "ConversationService",
                     "ls_address": fast_addr,
                     "csrf_token": token,
                     "app_data_dir": app_data,
+                    "model_options": live_options,
                 }
     except Exception as e:
         return {"available": False, "reason": f"Antigravity 本地服务未响应: {e}"}
@@ -174,7 +247,8 @@ async def stream_via_local_antigravity(
     parts.append(user_prompt.strip())
     combined_prompt = "\n\n".join(parts)
 
-    tier = model if model in ("flash", "pro", "flash_lite") else "flash"
+    raw_model = (model or "gemini-4-carbon-medium").strip()
+    resolved_model = ANTIGRAVITY_LABEL_TO_ID.get(raw_model.lower(), raw_model)
     created = await asyncio.to_thread(
         _call_cs_sync,
         addr,
@@ -182,7 +256,7 @@ async def stream_via_local_antigravity(
         "CreateConversation",
         {
             "title": "[SciLit Temp Worker]",
-            "model": tier,
+            "model": resolved_model,
             "tags": ["scilit-worker"],
             "prompt": [{"text": combined_prompt}],
         },

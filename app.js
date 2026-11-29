@@ -194,7 +194,7 @@ function updateAIBadgeUI() {
 
   if (cfg.provider === "antigravity" && ai.antigravityReady) {
     dot.classList.add("online");
-    label.textContent = `本机 Antigravity 直连 (${cfg.model})`;
+    label.textContent = `Antigravity · ${cfg.modelLabel || cfg.model}`;
   } else if (ai.isConfigured()) {
     dot.classList.add("online");
     label.textContent = `AI 已就绪: ${cfg.provider} (${cfg.model})`;
@@ -809,7 +809,9 @@ function bindTopBarAndModals() {
 
   document.getElementById("btn-save-settings").addEventListener("click", () => {
     const provider = document.getElementById("setting-provider").value;
-    const model = document.getElementById("setting-model").value.trim();
+    const model = provider === "antigravity"
+      ? document.getElementById("setting-agy-model-select").value
+      : document.getElementById("setting-model").value.trim();
     const baseUrl = document.getElementById("setting-baseurl").value.trim();
     const apiKey = document.getElementById("setting-apikey").value.trim();
 
@@ -879,21 +881,54 @@ function updateSettingsFieldsForProvider(provider) {
   const saved = window.scilitAI.settings;
   document.getElementById("setting-provider-hint").textContent = cat.hint || "";
 
+  const isAgy = provider === "antigravity";
   const extBox = document.getElementById("setting-external-fields");
-  extBox.classList.toggle("hidden", provider === "antigravity");
+  extBox.classList.toggle("hidden", isAgy);
 
-  document.getElementById("setting-apikey").value = (saved.apiKeys && saved.apiKeys[provider]) || "";
-  document.getElementById("setting-baseurl").value = (provider === saved.provider && saved.baseUrl) ? saved.baseUrl : (cat.baseUrl || "");
+  const agyModelBox = document.getElementById("setting-agy-model-box");
+  const extModelBox = document.getElementById("setting-ext-model-box");
+  agyModelBox?.classList.toggle("hidden", !isAgy);
+  extModelBox?.classList.toggle("hidden", isAgy);
 
-  const dl = document.getElementById("model-datalist");
-  dl.innerHTML = "";
-  for (const m of (cat.models || [])) {
-    const o = document.createElement("option");
-    o.value = m;
-    dl.appendChild(o);
+  if (isAgy && agyModelBox) {
+    const agySel = document.getElementById("setting-agy-model-select");
+    agySel.innerHTML = "";
+    const opts = cat.modelOptions || window.ANTIGRAVITY_DEFAULT_MODELS || [];
+    const groups = new Map();
+    for (const m of opts) {
+      const gName = m.group || "可选模型";
+      if (!groups.has(gName)) groups.set(gName, []);
+      groups.get(gName).push(m);
+    }
+    for (const [gName, list] of groups.entries()) {
+      const og = document.createElement("optgroup");
+      og.label = gName;
+      for (const m of list) {
+        const o = document.createElement("option");
+        o.value = m.id;
+        o.textContent = m.label;
+        og.appendChild(o);
+      }
+      agySel.appendChild(og);
+    }
+    const targetId = (saved.provider === "antigravity" && saved.model && opts.some(x => x.id === saved.model))
+      ? saved.model
+      : (cat.defaultModel || "gemini-4-carbon-medium");
+    agySel.value = targetId;
+  } else {
+    document.getElementById("setting-apikey").value = (saved.apiKeys && saved.apiKeys[provider]) || "";
+    document.getElementById("setting-baseurl").value = (provider === saved.provider && saved.baseUrl) ? saved.baseUrl : (cat.baseUrl || "");
+
+    const dl = document.getElementById("model-datalist");
+    dl.innerHTML = "";
+    for (const m of (cat.models || [])) {
+      const o = document.createElement("option");
+      o.value = m;
+      dl.appendChild(o);
+    }
+    document.getElementById("setting-model").value =
+      (provider === saved.provider && saved.model) ? saved.model : (cat.defaultModel || "");
   }
-  document.getElementById("setting-model").value =
-    (provider === saved.provider && saved.model) ? saved.model : (cat.defaultModel || "");
 }
 
 /* ====================== Drag & Drop + Auto-Translation Pipeline ====================== */

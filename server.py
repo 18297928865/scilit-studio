@@ -116,6 +116,7 @@ async def api_status():
             "available": agy.get("available", False),
             "mode": agy.get("mode", ""),
             "reason": agy.get("reason", ""),
+            "model_options": agy.get("model_options", []),
         },
         "providers": PROVIDER_DEFAULTS,
         "gh_available": gh_ok,
