@@ -144,6 +144,7 @@
         <div class="inspector-actions">
           <button id="insp-btn-read" class="btn btn-primary btn-block">📖 打开精读、批注与 AI 伴读</button>
           <div class="inspector-btn-row">
+            <button id="insp-btn-recheck" class="btn btn-outline btn-sm" title="自检并修复漏译段落或显示不全的插图">🔍 Recheck 修复</button>
             <button id="insp-btn-export-html" class="btn btn-outline btn-sm" title="下载包含全部插图与批注的单文件网页">💾 导出独立网页</button>
             <a id="insp-btn-github-url" href="#" target="_blank" rel="noopener" class="btn btn-outline btn-sm hidden">🌐 已发布网页</a>
             <button id="insp-btn-delete" class="btn btn-danger-ghost btn-sm" title="从文献库删除">🗑️ 删除</button>
@@ -195,8 +196,9 @@
     <!-- Left Reader TOC -->
     <aside class="reader-toc-pane" id="reader-toc-pane">
       <div class="reader-toc-header">
-        <button id="btn-back-library" class="btn btn-outline btn-sm">← 返回文献库</button>
-        <button id="btn-export-current-html" class="btn btn-ghost btn-sm" title="导出独立 HTML 网页（可发给同门或传 GitHub）">💾 导出网页</button>
+        <button id="btn-back-library" class="btn btn-outline btn-sm">← 返回</button>
+        <button id="btn-open-recheck" class="btn btn-primary btn-sm" title="自检并修复译文截断、漏译或插图裁切不全">🔍 Recheck 修复</button>
+        <button id="btn-export-current-html" class="btn btn-ghost btn-sm" title="导出独立 HTML 网页">💾</button>
       </div>
       <div class="toc-title-label">章节与图表导航</div>
       <ul id="reader-toc-list" class="reader-toc-list"></ul>
@@ -205,8 +207,8 @@
     <!-- Center Paper Reader Canvas -->
     <main class="reader-main" id="reader-scroll-container">
       <div class="reader-hint-bar">
-        <span>💡 <strong>精读技巧：</strong>鼠标划选任意文字即可<strong>多色高亮 / 写批注 / 一键 AI 三连问精读</strong>；按住 <code>Alt</code> 点击任意论文插图可在<strong>图片任意坐标打点批注</strong>（普通点击放大看高清原图）。</span>
-        <button id="btn-toggle-pin-mode" class="btn btn-outline btn-xs">📌 开启图上点击批注模式：关</button>
+        <span>💡 <strong>精读与修复技巧：</strong>划选任意文字可<strong>高亮 / 批注 / AI 三连问</strong>；若发现某段译文不全或某张图裁切缺失，可点击章节右上角<strong>「🔄 重译本节」</strong>、图注旁<strong>「✂️ 修复此图」</strong>或左侧<strong>「🔍 Recheck 修复」</strong>一键巡检补全！</span>
+        <button id="btn-toggle-pin-mode" class="btn btn-outline btn-xs">📌 图上打点批注：关</button>
       </div>
 
       <article id="reader-article" class="reader-article"></article>
@@ -407,6 +409,93 @@
   </div>
 
   <!-- ===================================================================== -->
+  <!-- MODAL 4: RECHECK DIAGNOSTIC & VISUAL REPAIR CENTER                    -->
+  <!-- ===================================================================== -->
+  <div id="modal-recheck" class="modal-backdrop hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <h3>🔍 Recheck 全文完整性自检与精准修复中心</h3>
+        <button class="modal-close" data-close="modal-recheck">✕</button>
+      </div>
+      <div class="modal-body">
+        <!-- Summary Diagnostic Bar -->
+        <div id="recheck-summary-banner" class="recheck-summary-banner"></div>
+
+        <!-- Recheck Mode Tabs -->
+        <div class="recheck-tabs">
+          <button class="recheck-tab active" data-rtab="text">📝 译文完整性巡检与重译 <span id="rc-text-badge" class="count-pill">0</span></button>
+          <button class="recheck-tab" data-rtab="figures">🖼️ 插图完整性巡检与重抓修复 <span id="rc-fig-badge" class="count-pill">0</span></button>
+          <button class="recheck-tab" data-rtab="cropper">✂️ PDF 可视化框选重裁切 / 粘贴换图</button>
+        </div>
+
+        <!-- Tab 1: Text Audit & Re-translation -->
+        <div id="rc-pane-text" class="rc-pane active">
+          <div class="rc-toolbar">
+            <span class="text-muted" style="font-size:0.82rem;">自动扫描疑似截断、过短、残留大段未译英文或缺失批判性总结的章节：</span>
+            <button id="btn-fix-all-flagged-text" class="btn btn-primary btn-sm">⚡ 一键自动重译全部异常章节</button>
+          </div>
+          <div id="rc-text-list" class="rc-list"></div>
+        </div>
+
+        <!-- Tab 2: Figure Audit -->
+        <div id="rc-pane-figures" class="rc-pane">
+          <div class="rc-toolbar">
+            <span class="text-muted" style="font-size:0.82rem;">自动检测加载失败、分辨率过低、裁切过窄或正文中引用但未抓取到的缺失 Figure：</span>
+            <button id="btn-open-add-missing-fig" class="btn btn-primary btn-sm">➕ 手动补抓/插入新插图</button>
+          </div>
+          <div id="rc-fig-list" class="rc-list"></div>
+        </div>
+
+        <!-- Tab 3: Interactive Visual PDF Re-Cropper & Clipboard Image Replacer -->
+        <div id="rc-pane-cropper" class="rc-pane">
+          <div class="cropper-controls-bar">
+            <div class="cropper-target-group">
+              <label style="margin:0 4px 0 0;display:inline;">目标图表：</label>
+              <select id="cropper-fig-select" class="select-sm"></select>
+              <input type="text" id="cropper-new-fig-id" class="insp-input hidden" style="width:120px" placeholder="如 fig-3 或 fig-S2" />
+            </div>
+
+            <div class="cropper-pdf-source-group">
+              <span id="cropper-pdf-status" class="text-muted" style="font-size:0.8rem;">未加载原 PDF</span>
+              <input type="file" id="cropper-pdf-input" accept=".pdf" class="hidden" />
+              <button id="btn-cropper-load-pdf" class="btn btn-outline btn-xs">📂 选择原论文 PDF</button>
+              <input type="file" id="cropper-img-upload" accept="image/*" class="hidden" />
+              <button id="btn-cropper-upload-img" class="btn btn-outline btn-xs">🖼️ 上传图片/截图替换</button>
+            </div>
+          </div>
+
+          <div class="cropper-page-nav">
+            <div>
+              <button id="btn-cropper-prev" class="btn btn-outline btn-xs" disabled>◀ 上一页</button>
+              <span id="cropper-page-indicator" style="margin:0 8px;font-weight:700;">第 - / - 页</span>
+              <button id="btn-cropper-next" class="btn btn-outline btn-xs" disabled>下一页 ▶</button>
+              <input type="number" id="cropper-page-jump" class="insp-input" style="width:68px;display:inline-block;margin-left:6px;padding:3px 6px;" min="1" placeholder="跳页" />
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button id="btn-cropper-select-full" class="btn btn-outline btn-xs" disabled>📐 选中整页插图区</button>
+              <button id="btn-cropper-apply" class="btn btn-primary btn-sm" disabled>✅ 高清裁切并替换进正文</button>
+            </div>
+          </div>
+
+          <div class="cropper-tip">
+            💡 <strong>操作方式：</strong>① 在下方 PDF 页面上<strong>按住鼠标左键拖动框选</strong>完整的插图区域（不会再漏掉子图），点击「✅ 高清裁切并替换进正文」；② 或者直接按 <strong><code>Ctrl + V</code> 粘贴系统截图</strong>立即替换当前目标图表！
+          </div>
+
+          <div id="cropper-stage-wrap" class="cropper-stage-wrap">
+            <div id="cropper-stage" class="cropper-stage">
+              <img id="cropper-page-img" src="" alt="请先选择或关联原论文 PDF，或直接按 Ctrl+V 粘贴截图" class="hidden" draggable="false" />
+              <div id="cropper-empty-hint" class="cropper-empty-hint">
+                <p>📄 若服务端已有原 PDF 将自动加载；若在在线网页端使用，请点击上方<strong>「📂 选择原论文 PDF」</strong>即可在此任意翻页框选高清重抓，或直接按 <strong><code>Ctrl + V</code></strong> 粘贴截图修复！</p>
+              </div>
+              <div id="cropper-box" class="cropper-box hidden"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
   <!-- LIGHTBOX FOR HIGH-RES FIGURE INSPECTION                               -->
   <!-- ===================================================================== -->
   <div id="lightbox" class="lightbox hidden">
@@ -417,5 +506,6 @@
   <script src="./ai_client.js"></script>
   <script src="./pdf_client_parser.js"></script>
   <script src="./app.js"></script>
+  <script src="./recheck.js"></script>
 </body>
 </html>

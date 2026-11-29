@@ -1161,3 +1161,222 @@ mark.user-hl.has-note::after {
   padding: 5px 14px;
   border-radius: 999px;
 }
+
+/* ==========================================================================
+   RECHECK DIAGNOSTIC MODAL, INLINE REPAIR BARS & VISUAL PDF CROPPER
+   ========================================================================== */
+.modal-xl { max-width: 880px; }
+
+.inline-recheck-bar {
+  display: flex;
+  justify-content: flex-end;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+  margin-bottom: -6px;
+}
+.reader-article section:hover > .inline-recheck-bar,
+.reader-article .card:hover > .inline-recheck-bar {
+  opacity: 1;
+}
+.fig-recheck-bar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.inline-rc-btn {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  border-radius: 6px;
+  padding: 2px 9px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.inline-rc-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.recheck-summary-banner {
+  border-radius: 9px;
+  padding: 10px 14px;
+  font-size: 0.84rem;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+}
+.recheck-summary-banner.rc-ok {
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+  border-color: var(--accent);
+}
+.recheck-summary-banner.rc-warn {
+  background: rgba(245, 158, 11, 0.14);
+  color: var(--text);
+  border-color: #f59e0b;
+}
+
+.recheck-tabs {
+  display: flex;
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+.recheck-tab {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 8px 12px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.recheck-tab.active {
+  color: var(--accent-dark);
+  border-bottom-color: var(--accent);
+}
+.rc-pane { display: none; }
+.rc-pane.active { display: block; }
+
+.rc-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.rc-list {
+  max-height: 52vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rc-item-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 14px;
+}
+.rc-item-card.rc-flagged {
+  border-left: 4px solid #f59e0b;
+}
+.rc-item-main { flex: 1; min-width: 0; }
+.rc-item-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rc-status-pill {
+  font-size: 0.73rem;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.rc-status-pill.ok { background: rgba(16, 185, 129, 0.16); color: #059669; }
+.rc-status-pill.warn { background: rgba(245, 158, 11, 0.2); color: #d97706; }
+.rc-status-pill.err { background: rgba(239, 68, 68, 0.18); color: #dc2626; }
+.rc-reasons {
+  font-size: 0.78rem;
+  color: #d97706;
+  margin: 4px 0;
+  font-weight: 600;
+}
+[data-theme="dark"] .rc-reasons { color: #fbbf24; }
+.rc-preview {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 3px;
+}
+.rc-item-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.rc-fig-thumb {
+  width: 68px;
+  height: 68px;
+  object-fit: contain;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+.rc-no-img {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+/* Visual PDF Cropper */
+.cropper-controls-bar, .cropper-page-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+  background: var(--surface-alt);
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+.cropper-target-group, .cropper-pdf-source-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cropper-tip {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+.cropper-stage-wrap {
+  max-height: 48vh;
+  overflow: auto;
+  background: #0f172a;
+  border-radius: 10px;
+  padding: 14px;
+  text-align: center;
+}
+.cropper-stage {
+  position: relative;
+  display: inline-block;
+  user-select: none;
+}
+.cropper-stage img {
+  max-width: 100%;
+  max-height: 72vh;
+  display: block;
+  border-radius: 4px;
+  cursor: crosshair;
+}
+.cropper-empty-hint {
+  color: #cbd5e1;
+  padding: 48px 24px;
+  max-width: 520px;
+  line-height: 1.6;
+}
+.cropper-box {
+  position: absolute;
+  border: 2.5px solid #14b8a6;
+  background: rgba(20, 184, 166, 0.18);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.42);
+  pointer-events: none;
+}

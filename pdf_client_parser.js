@@ -367,3 +367,19 @@ window.parsePaperPdfInBrowser = async function ({ mainFile, suppFiles = [], movi
     chunks
   };
 };
+
+/**
+ * Helper for Interactive Recheck Visual PDF Re-Cropper (works 100% client-side on GitHub Pages!)
+ */
+window.loadBrowserPdfDocument = async function (pdfFile) {
+  const pdfjsLib = await ensurePdfJsLoaded();
+  const buf = await pdfFile.arrayBuffer();
+  return await pdfjsLib.getDocument({ data: buf }).promise;
+};
+
+window.cropFromBrowserPdfDoc = async function (pdfDoc, pageNum, cropNorm = { x0: 0.04, y0: 0.05, x1: 0.96, y1: 0.92 }, scale = 2.4) {
+  const p = Math.min(pdfDoc.numPages, Math.max(1, pageNum));
+  const page = await pdfDoc.getPage(p);
+  return await renderPageCropDataUrl(page, cropNorm, scale);
+};
+

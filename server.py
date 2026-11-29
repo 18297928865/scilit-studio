@@ -18,8 +18,9 @@ from typing import Optional
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Body
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, FileResponse, JSONResponse
+from fastapi.responses import StreamingResponse, FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+import pymupdf
 
 from backend.pdf_parser import parse_paper_pdf
 from backend.ai_providers import (
@@ -314,6 +315,96 @@ async def api_save_chat_history(paper_id: str, payload: dict = Body(...)):
     with open(os.path.join(pdir, "chat_history.json"), "w", encoding="utf-8") as f:
         json.dump(hist, f, ensure_ascii=False, indent=2)
     return {"ok": True}
+
+
+@app.get("/api/library/{paper_id}/recheck-sources")
+async def api_get_recheck_sources(paper_id: str):
+    """Return whether source.pdf & parsed_raw.json exist on server for high-DPI re-cropping and chunk verification."""
+    pdir = os.path.join(LIBRARY_DIR, paper_id)
+    pdf_path = os.path.join(pdir, "source.pdf")
+    raw_path = os.path.join(pdir, "parsed_raw.json")
+    has_pdf = os.path.exists(pdf_path)
+    page_count = 0
+    if has_pdf:
+        try:
+            doc = pymupdf.open(pdf_path)
+            page_count = len(doc)
+            doc.close()
+        except Exception:
+            has_pdf = False
+    parsed_raw = None
+    if os.path.exists(raw_path):
+        try:
+            with open(raw_path, "r", encoding="utf-8") as f:
+                parsed_raw = json.load(f)
+        except Exception:
+            pass
+    return {
+        "has_pdf": has_pdf,
+        "page_count": page_count,
+        "parsed_raw": parsed_raw,
+    }
+
+
+@app.post("/api/library/{paper_id}/attach-pdf")
+async def api_attach_pdf_for_recheck(paper_id: str, pdf_file: UploadFile = File(...)):
+    """Attach or replace source.pdf for an existing paper so server-side 240-DPI visual re-cropping works anytime."""
+    pdir = os.path.join(LIBRARY_DIR, paper_id)
+    os.makedirs(pdir, exist_ok=True)
+    pdf_path = os.path.join(pdir, "source.pdf")
+    with open(pdf_path, "wb") as f:
+        f.write(await pdf_file.read())
+    doc = pymupdf.open(pdf_path)
+    pc = len(doc)
+    doc.close()
+    return {"ok": True, "page_count": pc}
+
+
+@app.get("/api/library/{paper_id}/pdf-page/{page_num}")
+async def api_render_pdf_page(paper_id: str, page_num: int, dpi: int = 160):
+    """Render a full PDF page as PNG for the interactive visual figure re-cropper."""
+    pdf_path = os.path.join(LIBRARY_DIR, paper_id, "source.pdf")
+    if not os.path.exists(pdf_path):
+        raise HTTPException(status_code=404, detail="服务端未找到原始 source.pdf，请在弹窗中选择本地原 PDF 文件。")
+    doc = pymupdf.open(pdf_path)
+    if page_num < 1 or page_num > len(doc):
+        doc.close()
+        raise HTTPException(status_code=400, detail="页码超出范围")
+    pix = doc[page_num - 1].get_pixmap(dpi=min(300, max(96, dpi)))
+    png_bytes = pix.tobytes("png")
+    doc.close()
+    return Response(content=png_bytes, media_type="image/png")
+
+
+@app.post("/api/library/{paper_id}/recrop-figure")
+async def api_recrop_figure(paper_id: str, payload: dict = Body(...)):
+    """Crop an exact normalized rectangle [x0, y0, x1, y1] on `page_num` at 240 DPI and save to library/{paper_id}/images/."""
+    pdf_path = os.path.join(LIBRARY_DIR, paper_id, "source.pdf")
+    if not os.path.exists(pdf_path):
+        raise HTTPException(status_code=404, detail="服务端无原始 PDF")
+    page_num = int(payload.get("page_num", 1))
+    norm = payload.get("norm_rect", [0.04, 0.05, 0.96, 0.92])
+    fig_id = re.sub(r"[^a-zA-Z0-9_\-]+", "_", str(payload.get("fig_id", "fig")))
+    dpi = int(payload.get("dpi", 240))
+
+    doc = pymupdf.open(pdf_path)
+    if page_num < 1 or page_num > len(doc):
+        doc.close()
+        raise HTTPException(status_code=400, detail="页码超出范围")
+    page = doc[page_num - 1]
+    pw, ph = page.rect.width, page.rect.height
+    x0 = max(0.0, min(pw - 10, norm[0] * pw))
+    y0 = max(0.0, min(ph - 10, norm[1] * ph))
+    x1 = max(x0 + 20, min(pw, norm[2] * pw))
+    y1 = max(y0 + 20, min(ph, norm[3] * ph))
+    pix = page.get_pixmap(clip=pymupdf.Rect(x0, y0, x1, y1), dpi=dpi)
+    images_dir = os.path.join(LIBRARY_DIR, paper_id, "images")
+    os.makedirs(images_dir, exist_ok=True)
+    fname = f"{fig_id}_recheck_{uuid.uuid4().hex[:5]}.png"
+    out_path = os.path.join(images_dir, fname)
+    pix.save(out_path)
+    doc.close()
+    return {"ok": True, "image_url": f"library/{paper_id}/images/{fname}"}
 
 
 @app.post("/api/sync-github")

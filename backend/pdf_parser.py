@@ -99,56 +99,53 @@ def _crop_figure_on_page(
     left_margin = max(28.0, pw * 0.055)
     right_limit = min(pw - 28.0, pw * 0.945)
 
-    # Collect image bounding boxes on page (excluding tiny journal icons < 25x25)
+    # Collect BOTH bitmap image bounding boxes AND vector drawing boxes (e.g. bar charts/schematics next to blot/microscopy panels!)
     graphic_rects = []
     try:
         for info in page.get_image_info(xrefs=True):
             bx0, by0, bx1, by1 = info["bbox"]
-            if (bx1 - bx0) > 28 and (by1 - by0) > 28 and by0 < ph - 45:
+            if (bx1 - bx0) > 24 and (by1 - by0) > 24 and by0 < ph - 38:
                 graphic_rects.append((bx0, by0, bx1, by1))
     except Exception:
         pass
 
-    # Also check vector drawings if few/no bitmap images exist
-    if len(graphic_rects) < 2:
-        try:
-            for d in page.get_drawings():
-                r = d.get("rect")
-                if r and (r.width > 30 or r.height > 30) and r.y0 > 38 and r.y1 < ph - 40:
-                    if not (r.width > pw * 0.92 and r.height < 5):  # skip header/footer rules
-                        graphic_rects.append((r.x0, r.y0, r.x1, r.y1))
-        except Exception:
-            pass
+    try:
+        for d in page.get_drawings():
+            r = d.get("rect")
+            if r and (r.width > 18 or r.height > 18) and r.y0 > 32 and r.y1 < ph - 36:
+                if not (r.width > pw * 0.90 and r.height < 5):  # skip thin running header/footer rules
+                    graphic_rects.append((r.x0, r.y0, r.x1, r.y1))
+    except Exception:
+        pass
 
     if caption_bbox:
         cx0, cy0, cx1, cy1 = caption_bbox
-        # Case A: Caption is in lower half of page -> figure is above caption
-        if cy0 > ph * 0.30:
+        # Case A: Caption is in lower portion of page -> figure is above caption (span full page width so side subpanels/labels are never clipped!)
+        if cy0 > ph * 0.28:
             above_rects = [r for r in graphic_rects if r[1] < cy0 - 2]
             if above_rects:
-                y0 = max(top_margin, min(r[1] for r in above_rects) - 18)
-                x0 = max(24.0, min(left_margin, min(r[0] for r in above_rects) - 14))
-                x1 = min(pw - 24.0, max(right_limit, max(r[2] for r in above_rects) + 14))
+                y0 = max(top_margin, min(r[1] for r in above_rects) - 24)
             else:
                 y0 = top_margin
-                x0, x1 = left_margin, right_limit
-            y1 = max(y0 + 80, cy0 - 5)
+            x0, x1 = max(20.0, left_margin - 8), min(pw - 20.0, right_limit + 8)
+            y1 = max(y0 + 90, cy0 - 4)
         else:
             # Caption near top -> figure is below caption
             below_rects = [r for r in graphic_rects if r[3] > cy1 + 2]
-            y0 = cy1 + 5
+            y0 = max(top_margin, cy1 + 4)
             if below_rects:
-                y1 = min(bottom_limit, max(r[3] for r in below_rects) + 16)
+                y1 = min(bottom_limit, max(r[3] for r in below_rects) + 22)
             else:
                 y1 = bottom_limit
-            x0, x1 = left_margin, right_limit
+            x0, x1 = max(20.0, left_margin - 8), min(pw - 20.0, right_limit + 8)
     else:
         if not graphic_rects:
-            return False
-        x0 = max(24.0, min(r[0] for r in graphic_rects) - 12)
-        y0 = max(top_margin, min(r[1] for r in graphic_rects) - 14)
-        x1 = min(pw - 24.0, max(r[2] for r in graphic_rects) + 12)
-        y1 = min(bottom_limit, max(r[3] for r in graphic_rects) + 14)
+            x0, y0, x1, y1 = left_margin, top_margin, right_limit, bottom_limit
+        else:
+            x0 = max(20.0, left_margin - 8)
+            y0 = max(top_margin, min(r[1] for r in graphic_rects) - 22)
+            x1 = min(pw - 20.0, right_limit + 8)
+            y1 = min(bottom_limit, max(r[3] for r in graphic_rects) + 22)
 
     if (y1 - y0) < 60 or (x1 - x0) < 80:
         return False

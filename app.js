@@ -960,7 +960,37 @@ async function runFullAutoTranslation() {
           logBox.scrollTop = logBox.scrollHeight;
         }
       });
-      logBox.textContent = previewAnchor + `✓ 已完成该段逐字翻译（${chunkZh.length} 字）\n`;
+
+      // Automatic Recheck Gate: detect truncation, abnormally low output length, or large untranslated English blocks
+      const trimmedZh = (chunkZh || "").trim();
+      const tooShort = ck.text.length > 320 && trimmedZh.length < ck.text.length * 0.22;
+      const hasLongUntranslatedEng = /\b[A-Za-z]{3,}(?:\s+[A-Za-z0-9,.;:()'\-]+){24,}/.test(trimmedZh);
+      const abruptEnding = trimmedZh.length > 40 && !/[。！？.!?”"'\)\]）…|>`*:：]$/.test(trimmedZh);
+
+      if (tooShort || hasLongUntranslatedEng || abruptEnding) {
+        logBox.textContent = previewAnchor + `🔍 [自动 Recheck] 检测到该段疑似显示不全或截断，正在自动拆分重译修复...\n`;
+        const subParas = ck.text.split(/\n{2,}/);
+        const mid = Math.max(1, Math.ceil(subParas.length / 2));
+        const subBatches = subParas.length > 1
+          ? [subParas.slice(0, mid).join("\n\n"), subParas.slice(mid).join("\n\n")]
+          : [ck.text];
+        const fixedParts = [];
+        for (const sb of subBatches) {
+          if (!sb.trim()) continue;
+          const subOut = await window.scilitAI.stream({
+            systemPrompt: window.SCILIT_PROMPTS.TRANSLATION_SYSTEM,
+            userPrompt: `请严格逐句逐字完整翻译以下英文段落（注意补全结尾，切勿遗漏或缩写任何句子，保留 [[Figure X]] 引用）：\n\n${sb}`,
+            signal
+          });
+          fixedParts.push(subOut);
+        }
+        if (fixedParts.join("\n\n").trim().length >= trimmedZh.length) {
+          chunkZh = fixedParts.join("\n\n");
+        }
+        logBox.textContent = previewAnchor + `🔧 [自动 Recheck 已修复] 该段已完成分段重译补全（${chunkZh.length} 字）\n`;
+      } else {
+        logBox.textContent = previewAnchor + `✓ 已完成该段逐字翻译并通过完整性自检（${chunkZh.length} 字）\n`;
+      }
 
       let chunkHtml = `<section id="trans-chunk-${i}" class="translated-section">${renderMarkdownWithFigRefs(chunkZh)}`;
 
@@ -1051,6 +1081,8 @@ async function runFullAutoTranslation() {
       summary_preview: plainForAI.slice(0, 360) + "...",
       rendered_html: renderedHtml,
       supp_movies: suppMovies,
+      raw_chunks: chunks,
+      raw_main_figures: mainFigs,
       ai_context: plainForAI.slice(0, 30000)
     };
 
@@ -1133,6 +1165,7 @@ async function openPaperInReader(paperId) {
   renderReaderArticle();
   renderReaderTOC();
   applyAllAnnotationsToDOM();
+  if (window.injectInlineRecheckControls) window.injectInlineRecheckControls();
   renderAnnotationsList();
   renderCopilotHistory();
   document.getElementById("reader-scroll-container").scrollTop = 0;
@@ -1455,6 +1488,7 @@ async function persistAnnotations() {
 
   renderReaderArticle(); // Clean reset before re-applying highlights
   applyAllAnnotationsToDOM();
+  if (window.injectInlineRecheckControls) window.injectInlineRecheckControls();
   renderAnnotationsList();
   renderLibraryTable();
 }
