@@ -794,7 +794,9 @@ function bindTopBarAndModals() {
   });
 
   // Settings Modal
-  const openSettings = () => {
+  const openSettings = async () => {
+    await window.scilitAI.probeEnvironment();
+    updateAIBadgeUI();
     populateSettingsModal();
     document.getElementById("modal-settings").classList.remove("hidden");
   };
@@ -856,10 +858,11 @@ function populateSettingsModal() {
     banner.innerHTML = "🌐 <strong>当前为独立/在线网页模式：</strong> 请在下方任选您偏好的 AI 服务商（DeepSeek / Gemini / OpenAI / Claude / 硅基流动 / Ollama 等）并填入 API Key。";
   }
 
+  const isLocalHost = location.hostname === "127.0.0.1" || location.hostname === "localhost";
   const sel = document.getElementById("setting-provider");
   sel.innerHTML = "";
   for (const [key, info] of Object.entries(window.AI_PROVIDERS_CATALOG)) {
-    if (info.localOnly && !ai.antigravityReady) continue;
+    if (info.localOnly && !ai.antigravityReady && !isLocalHost) continue;
     const opt = document.createElement("option");
     opt.value = key;
     opt.textContent = info.name;

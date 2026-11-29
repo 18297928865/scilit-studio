@@ -176,7 +176,7 @@ class SciLitAIClient {
     }
     try {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 1800);
+      const timer = setTimeout(() => ctrl.abort(), 6000);
       const res = await fetch("/api/status", { signal: ctrl.signal });
       clearTimeout(timer);
       if (res.ok) {

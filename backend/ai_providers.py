@@ -93,10 +93,13 @@ def get_antigravity_connection_info(runtime_file: str | None = None) -> dict:
     if not addr or not token:
         return {"available": False, "reason": "未检测到 ANTIGRAVITY_LS_ADDRESS 环境变量（请从 Antigravity 内启动服务或配置 API Key）"}
 
+    # Normalize localhost -> 127.0.0.1 on Windows to avoid 2000ms IPv6 ::1 fallback delay!
+    fast_addr = addr.replace("localhost:", "127.0.0.1:")
+
     # Quick ping to ListConversations(pageSize=1)
     try:
         req = urllib.request.Request(
-            f"http://{addr}/product.v1.ConversationService/ListConversations",
+            f"http://{fast_addr}/product.v1.ConversationService/ListConversations",
             data=json.dumps({"pageSize": 1}).encode("utf-8"),
             headers={
                 "Content-Type": "application/json",
@@ -110,7 +113,7 @@ def get_antigravity_connection_info(runtime_file: str | None = None) -> dict:
                 return {
                     "available": True,
                     "mode": "ConversationService",
-                    "ls_address": addr,
+                    "ls_address": fast_addr,
                     "csrf_token": token,
                     "app_data_dir": app_data,
                 }
