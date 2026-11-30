@@ -31,9 +31,10 @@
 
 6. **本机 Antigravity 免配置直连 + 外部访客自选 AI 模型**
    - **本机模式**：在 Antigravity 内启动本地服务（`http://127.0.0.1:8765`），自动直连本机 Antigravity（支持 `flash` / `pro` / `flash_lite`，无需填写任何 API Key）。
-   - **在线 GitHub Pages / 外部机器模式**：浏览器端内置 `PDF.js` 智能切图引擎，访客可在「⚙️ AI 设置」中自由接入 **DeepSeek、Google Gemini、OpenAI、Anthropic Claude、硅基流动、OpenRouter、本地 Ollama 或任意自定义 OpenAI 兼容接口**（API Key 仅保存在访客本地浏览器）。
+   - **[在线 GitHub Pages / 外部机器模式](https://18297928865.github.io/scilit-studio/)**：浏览器端内置 `PDF.js` 智能切图引擎，访客可在「⚙️ AI 设置」中自由接入 **DeepSeek、Google Gemini、OpenAI、Anthropic Claude、硅基流动、OpenRouter、本地 Ollama 或任意自定义 OpenAI 兼容接口**（API Key 仅保存在访客本地浏览器）。
 
 ## 🚀 快速启动
 
 - **在 Antigravity 中启动（推荐，自动激活本机免 Key 直连）**：对 Antigravity 说 `启动 SciLit Studio 文献网站`。
 - **双击脚本启动**：运行目录下的 `start_studio.bat`，浏览器将自动打开 `http://127.0.0.1:8765`。
+- **欢迎反馈，随时更新~**
