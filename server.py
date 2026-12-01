@@ -17,6 +17,7 @@ import uuid
 import shutil
 import asyncio
 import subprocess
+import urllib.parse
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -26,6 +27,7 @@ from fastapi.responses import StreamingResponse, FileResponse, JSONResponse, Res
 
 from backend.auth import AuthStore, get_lan_urls
 from backend.cloud_vault import CloudVaultManager
+from backend.pdf_fetcher import auto_fetch_paper_pdf, discover_pdf_candidates
 from backend.ai_providers import (
     PROVIDER_DEFAULTS,
     get_antigravity_connection_info,
@@ -98,6 +100,7 @@ app.add_middleware(
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Resolved-DOI", "X-PDF-Source", "X-PDF-Source-URL"],
 )
 
 
@@ -161,6 +164,7 @@ def _rebuild_catalog(lib_dir: str, url_prefix: str) -> list[dict]:
                     if k not in ("rendered_html", "rendered_html_zh", "rendered_html_en", "ai_context", "raw_parsed", "raw_chunks", "bilingual_pairs")
                 }
                 slim["annotation_count"] = ann_count
+                slim["has_pdf"] = os.path.exists(os.path.join(pdir, "source.pdf")) and os.path.getsize(os.path.join(pdir, "source.pdf")) >= 1024
                 slim["data_url"] = f"{url_prefix}/{name}/paper.json"
                 entries.append(slim)
             except Exception:
@@ -261,6 +265,55 @@ async def api_status(request: Request):
         "providers": PROVIDER_DEFAULTS,
         "gh_available": gh_ok and is_host,
         "cloud_vault": cloud_vault.get_status() if is_host else None,
+    }
+
+
+@app.post("/api/antigravity/config")
+async def api_configure_antigravity_port(request: Request, payload: dict = Body(...)):
+    """Allow authenticated `host` user to manually update local Antigravity port (`ls_address`) & `csrf_token` on demand."""
+    user = _require_user(request)
+    if not user.get("is_host"):
+        raise HTTPException(status_code=403, detail="仅本机特权账号可配置本机 Antigravity 端口信息")
+
+    raw_addr = (payload.get("ls_address") or "").strip()
+    raw_token = (payload.get("csrf_token") or "").strip()
+
+    existing = {}
+    if os.path.exists(RUNTIME_FILE):
+        try:
+            with open(RUNTIME_FILE, "r", encoding="utf-8") as f:
+                existing = json.load(f)
+        except Exception:
+            existing = {}
+
+    if raw_addr:
+        raw_addr = re.sub(r"^https?://", "", raw_addr).strip("/")
+        if raw_addr.isdigit():
+            raw_addr = f"127.0.0.1:{raw_addr}"
+        elif raw_addr.startswith(":"):
+            raw_addr = f"127.0.0.1{raw_addr}"
+        existing["ls_address"] = raw_addr
+
+    if raw_token:
+        existing["csrf_token"] = raw_token
+
+    if "app_data_dir" not in existing:
+        existing["app_data_dir"] = os.path.expanduser("~/.gemini/antigravity")
+    existing["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+    with open(RUNTIME_FILE, "w", encoding="utf-8") as f:
+        json.dump(existing, f, ensure_ascii=False, indent=2)
+
+    # Clear process env override if user explicitly provided new runtime port/token
+    if raw_addr:
+        os.environ["ANTIGRAVITY_LS_ADDRESS"] = existing["ls_address"]
+    if raw_token:
+        os.environ["ANTIGRAVITY_CSRF_TOKEN"] = existing["csrf_token"]
+
+    agy = get_antigravity_connection_info(RUNTIME_FILE)
+    return {
+        "ok": bool(agy.get("available", False)),
+        "antigravity": agy,
     }
 
 
@@ -388,6 +441,8 @@ async def api_get_paper(paper_id: str, request: Request):
     if os.path.exists(chat_path):
         with open(chat_path, "r", encoding="utf-8") as cf:
             chat_history = json.load(cf)
+    pdf_file = os.path.join(pdir, "source.pdf")
+    pdata["has_pdf"] = os.path.exists(pdf_file) and os.path.getsize(pdf_file) >= 1024
     return {
         "paper": pdata,
         "annotations": annotations,
@@ -593,14 +648,177 @@ async def api_serve_original_pdf(paper_id: str, request: Request):
 async def api_attach_pdf_for_recheck(paper_id: str, request: Request, pdf_file: UploadFile = File(...)):
     user = _require_user(request)
     lib_dir = auth_store.get_user_library_dir(user)
+    prefix = auth_store.get_user_url_prefix(user)
     pdir = _safe_join(lib_dir, paper_id)
     os.makedirs(pdir, exist_ok=True)
     pdf_path = os.path.join(pdir, "source.pdf")
     with open(pdf_path, "wb") as f:
         f.write(await pdf_file.read())
     res = await _run_pdf_worker({"cmd": "page_count", "pdf_path": pdf_path})
+    _rebuild_catalog(lib_dir, prefix)
     _maybe_sync_host_cloud(user)
     return {"ok": True, "page_count": res.get("page_count", 0)}
+
+
+@app.post("/api/library/{paper_id}/auto-fetch-pdf")
+async def api_auto_fetch_library_pdf(paper_id: str, request: Request, payload: dict = Body(default={})):
+    """Automatically detect whether a library paper has `source.pdf`; if missing, discover & download it."""
+    user = _require_user(request)
+    lib_dir = auth_store.get_user_library_dir(user)
+    prefix = auth_store.get_user_url_prefix(user)
+    pdir = _safe_join(lib_dir, paper_id)
+    pjson = os.path.join(pdir, "paper.json")
+    if not os.path.exists(pjson):
+        raise HTTPException(status_code=404, detail="文献不存在")
+
+    with open(pjson, "r", encoding="utf-8") as f:
+        pdata = json.load(f)
+
+    pdf_path = os.path.join(pdir, "source.pdf")
+    force = bool(payload.get("force", False))
+    if not force and os.path.exists(pdf_path) and os.path.getsize(pdf_path) >= 8192:
+        return {
+            "ok": True,
+            "already_had_pdf": True,
+            "has_pdf": True,
+            "size_bytes": os.path.getsize(pdf_path),
+            "source_name": "本地/云端已存在",
+            "source_url": "",
+        }
+
+    doi = (payload.get("doi") or pdata.get("doi") or "").strip()
+    title = (payload.get("title") or pdata.get("title_en") or pdata.get("title_zh") or "").strip()
+    direct_url = (payload.get("direct_url") or "").strip()
+
+    result = await asyncio.to_thread(auto_fetch_paper_pdf, doi, title, direct_url)
+
+    # Backfill resolved DOI if paper previously lacked a DOI
+    paper_modified = False
+    if result.get("resolved_doi") and not pdata.get("doi"):
+        pdata["doi"] = result["resolved_doi"]
+        paper_modified = True
+
+    if not result.get("ok") or not result.get("pdf_bytes"):
+        if paper_modified:
+            with open(pjson, "w", encoding="utf-8") as f:
+                json.dump(pdata, f, ensure_ascii=False, indent=2)
+            _rebuild_catalog(lib_dir, prefix)
+        return {
+            "ok": False,
+            "has_pdf": False,
+            "resolved_doi": result.get("resolved_doi", ""),
+            "candidates": result.get("candidates", []),
+            "reason": result.get("reason", "未找到可直接下载的公开 PDF"),
+        }
+
+    os.makedirs(pdir, exist_ok=True)
+    with open(pdf_path, "wb") as f:
+        f.write(result["pdf_bytes"])
+
+    # Verify PDF page count via isolated worker
+    page_count = 0
+    try:
+        pc_res = await _run_pdf_worker({"cmd": "page_count", "pdf_path": pdf_path})
+        page_count = pc_res.get("page_count", 0)
+    except Exception:
+        if os.path.exists(pdf_path):
+            os.remove(pdf_path)
+        return {
+            "ok": False,
+            "has_pdf": False,
+            "resolved_doi": result.get("resolved_doi", ""),
+            "candidates": result.get("candidates", []),
+            "reason": "下载到的文件未能通过 PDF 解析校验",
+        }
+
+    # If the paper was added via DOI/Title metadata only (no full text / 0 figures), auto-parse it!
+    parsed_enriched = None
+    existing_chunks = pdata.get("raw_chunks") or []
+    is_metadata_only = (len(existing_chunks) <= 1 and int(pdata.get("fig_count") or 0) == 0 and not pdata.get("rendered_html_zh"))
+    if is_metadata_only:
+        try:
+            raw_json_path = os.path.join(pdir, "parsed_raw.json")
+            await _run_pdf_worker({
+                "cmd": "parse",
+                "pdf_path": pdf_path,
+                "output_dir": pdir,
+                "supp_pdf_paths": [],
+                "movie_files": [],
+                "out_json": raw_json_path,
+            })
+            with open(raw_json_path, "r", encoding="utf-8") as rf:
+                parsed = json.load(rf)
+            if parsed.get("graphical_abstract") and parsed["graphical_abstract"].get("image"):
+                parsed["graphical_abstract"]["image"] = f"{prefix}/{paper_id}/{parsed['graphical_abstract']['image']}"
+            for fig in parsed.get("main_figures", []):
+                if fig.get("image"):
+                    fig["image"] = f"{prefix}/{paper_id}/{fig['image']}"
+            with open(raw_json_path, "w", encoding="utf-8") as rf:
+                json.dump(parsed, rf, ensure_ascii=False, indent=2)
+
+            pdata["raw_chunks"] = parsed.get("chunks") or pdata.get("raw_chunks") or []
+            pdata["raw_main_figures"] = parsed.get("main_figures") or []
+            pdata["graphical_abstract"] = parsed.get("graphical_abstract")
+            pdata["fig_count"] = len(pdata["raw_main_figures"])
+            parsed_enriched = parsed
+            paper_modified = True
+        except Exception:
+            pass
+
+    pdata["has_pdf"] = True
+    with open(pjson, "w", encoding="utf-8") as f:
+        json.dump(pdata, f, ensure_ascii=False, indent=2)
+
+    _rebuild_catalog(lib_dir, prefix)
+    _maybe_sync_host_cloud(user)
+
+    return {
+        "ok": True,
+        "has_pdf": True,
+        "already_had_pdf": False,
+        "page_count": page_count,
+        "size_bytes": len(result["pdf_bytes"]),
+        "resolved_doi": pdata.get("doi", ""),
+        "source_name": result.get("source_name", ""),
+        "source_url": result.get("source_url", ""),
+        "parsed": parsed_enriched,
+    }
+
+
+@app.post("/api/pdf/resolve-and-fetch")
+async def api_stateless_resolve_and_fetch_pdf(payload: dict = Body(...)):
+    """
+    Stateless PDF resolver & CORS-free binary fetcher for Non-Host local-storage users.
+    Never writes anything to the host server disk; streams the verified PDF directly to the user's browser
+    so the browser saves it into the user's own IndexedDB & specified local directory.
+    """
+    doi = (payload.get("doi") or "").strip()
+    title = (payload.get("title") or "").strip()
+    direct_url = (payload.get("direct_url") or "").strip()
+    if not doi and not title and not direct_url:
+        raise HTTPException(status_code=400, detail="请提供 DOI 或英文标题")
+
+    result = await asyncio.to_thread(auto_fetch_paper_pdf, doi, title, direct_url)
+    if not result.get("ok") or not result.get("pdf_bytes"):
+        return JSONResponse(
+            status_code=404,
+            content={
+                "ok": False,
+                "resolved_doi": result.get("resolved_doi", ""),
+                "candidates": result.get("candidates", []),
+                "reason": result.get("reason", "未找到可直接下载的公开 PDF"),
+            },
+        )
+
+    return Response(
+        content=result["pdf_bytes"],
+        media_type="application/pdf",
+        headers={
+            "X-Resolved-DOI": result.get("resolved_doi", ""),
+            "X-PDF-Source": urllib.parse.quote(result.get("source_name", "")),
+            "X-PDF-Source-URL": result.get("source_url", ""),
+        },
+    )
 
 
 @app.get("/api/library/{paper_id}/pdf-page/{page_num}")

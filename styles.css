@@ -2021,3 +2021,85 @@ mark.user-hl.has-note::after {
   border: none;
   background: #525659;
 }
+
+/* ====================== Auto-PDF Badges, Candidates & Floating Toasts ====================== */
+.pdf-ready-chip {
+  margin-left: 6px;
+  background: rgba(15, 118, 110, 0.12);
+  color: #0f766e;
+  border: 1px solid rgba(15, 118, 110, 0.25);
+  cursor: pointer;
+  vertical-align: middle;
+}
+.pdf-ready-chip:hover {
+  background: rgba(15, 118, 110, 0.22);
+}
+.pdf-missing-chip {
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.5;
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  background: rgba(245, 158, 11, 0.12);
+  color: #b45309;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: all 0.14s ease;
+}
+.pdf-missing-chip:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: rgba(217, 119, 6, 0.55);
+}
+.pdf-missing-chip:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+.btn-pdf-missing-alert {
+  border-color: rgba(217, 119, 6, 0.45) !important;
+  color: #b45309 !important;
+  background: rgba(245, 158, 11, 0.08) !important;
+}
+.btn-pdf-missing-alert:hover {
+  background: rgba(245, 158, 11, 0.16) !important;
+}
+.pdf-cand-list {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+.scilit-toast-host {
+  position: fixed;
+  right: 20px;
+  bottom: 22px;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 390px;
+  pointer-events: none;
+}
+.scilit-toast {
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 0.84rem;
+  font-weight: 500;
+  line-height: 1.45;
+  color: #ffffff;
+  background: #1e293b;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22);
+  opacity: 0;
+  transform: translateY(10px);
+  transition: opacity 0.22s ease, transform 0.22s ease;
+  pointer-events: auto;
+}
+.scilit-toast.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+.scilit-toast-success { background: #0f766e; }
+.scilit-toast-warn { background: #b45309; }
+.scilit-toast-info { background: #1d4ed8; }

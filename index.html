@@ -113,7 +113,8 @@
           <span>🔍</span>
           <input type="text" id="library-search" placeholder="检索论文标题（中/英）、作者、期刊、年份、DOI 或标签..." />
         </div>
-        <div class="toolbar-controls" style="display:flex;align-items:center;gap:8px;">
+        <div class="toolbar-controls" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button id="btn-toolbar-autofetch-pdfs" class="btn btn-outline btn-sm" title="自动扫描文献库中所有未保存原始 PDF 的论文，并从 Unpaywall / OpenAlex / Semantic Scholar / 预印本库自动下载挂载">📥 自动检测补全 PDF</button>
           <button id="btn-toolbar-sync-citations" class="btn btn-outline btn-sm" title="联网检索 Crossref / OpenAlex 引文图谱，自动计算文库内文献互相引用关系">🔄 同步引文关联</button>
           <button id="btn-toolbar-open-graph" class="btn btn-outline btn-sm" title="打开文献库全局引用关系网络图">🕸️ 关联图谱</button>
           <select id="library-sort" class="select-sm">
@@ -171,7 +172,8 @@
           </div>
           <div class="inspector-btn-row">
             <input type="file" id="insp-attach-pdf-input" accept=".pdf" class="hidden" />
-            <button id="insp-btn-attach-pdf" class="btn btn-outline btn-sm" title="为通过 DOI/标题添加的文献挂载或更新本地全文 PDF">📎 挂载 PDF</button>
+            <button id="insp-btn-autofetch-pdf" class="btn btn-outline btn-sm" title="自动检测该文献是否已有 PDF；若无则自动联网检索并下载保存全文 PDF">🌐 自动获取 PDF</button>
+            <button id="insp-btn-attach-pdf" class="btn btn-outline btn-sm" title="为通过 DOI/标题添加的文献手动挂载或更新本地全文 PDF">📎 手动挂载 PDF</button>
             <button id="insp-btn-fetch-meta" class="btn btn-outline btn-sm" title="根据 DOI 或标题自动检索补全作者、期刊、年份等元数据">🔄 检索元数据</button>
             <button id="insp-btn-recheck" class="btn btn-outline btn-sm" title="自检并修复漏译段落或显示不全的插图">🔍 Recheck 修复</button>
             <button id="insp-btn-export-html" class="btn btn-outline btn-sm" title="下载包含全部插图与批注的单文件网页">💾 导出独立网页</button>
@@ -479,6 +481,47 @@
         <div id="setting-agy-model-box" class="hidden">
           <label style="margin-top:10px;">选择 Antigravity 模型（与您客户端内模型列表 1:1 完全一致）</label>
           <select id="setting-agy-model-select" class="insp-input"></select>
+
+          <!-- Port & Bridge Configuration: ONLY shown/needed when calling Local Antigravity -->
+          <div id="agy-port-config-box" class="auth-server-box" style="margin-top:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:0.85rem;">🔌 本机 Antigravity 端口与连接信息</strong>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span id="agy-port-status-pill" class="auth-pill">检测中...</span>
+                <button type="button" id="btn-toggle-agy-port-fields" class="mini-btn hidden">🔧 修改端口/地址</button>
+              </div>
+            </div>
+
+            <div id="agy-port-config-fields" style="margin-top:10px;">
+              <label style="margin-top:0;font-size:0.81rem;">本机服务端口或远程连接地址（本机留空自动连接 <code>8765</code>；跨设备可填 <code>http://本机内网IP:8765</code> 或隧道地址）</label>
+              <input type="text" id="agy-server-url-input" class="insp-input" placeholder="例如：留空自动直连本机，或填 http://101.5.197.10:8765 / https://xxx.app.lhr.life" />
+
+              <div id="agy-host-pwd-wrap" class="hidden" style="margin-top:8px;">
+                <label style="margin-top:0;font-size:0.81rem;">本机账号密码验证（首次连接远程端口时同步会话）</label>
+                <input type="password" id="agy-host-pwd-input" class="insp-input" placeholder="输入当前账号密码以通过服务端鉴权" />
+              </div>
+
+              <details id="agy-advanced-ls-details" style="margin-top:8px;font-size:0.81rem;">
+                <summary style="cursor:pointer;color:var(--text-muted);user-select:none;">⚙️ 手动指定 Antigravity 语言服务内部端口与令牌（可选 · 从 Antigravity 启动服务时无需填写）</summary>
+                <div class="form-row-2" style="margin-top:8px;">
+                  <div>
+                    <label style="margin-top:0;font-size:0.79rem;">Antigravity 内部端口 / 地址</label>
+                    <input type="text" id="agy-ls-port-input" class="insp-input" placeholder="如 51234 或 127.0.0.1:51234" />
+                  </div>
+                  <div>
+                    <label style="margin-top:0;font-size:0.79rem;">CSRF 动态令牌（可选）</label>
+                    <input type="password" id="agy-ls-token-input" class="insp-input" placeholder="x-antigravity-csrf-token" />
+                  </div>
+                </div>
+              </details>
+
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap;">
+                <span id="agy-port-connect-msg" style="font-size:0.81rem;"></span>
+                <button type="button" id="btn-connect-agy-port" class="btn btn-primary btn-sm">🔌 连接并启用本机 Antigravity</button>
+              </div>
+              <div id="agy-lan-urls-box" class="auth-lan-hint hidden" style="margin-top:8px;"></div>
+            </div>
+          </div>
         </div>
 
         <div id="setting-ext-model-box">
@@ -665,49 +708,32 @@
   </div>
 
   <!-- ===================================================================== -->
-  <!-- MODAL 6: MULTI-USER AUTH & HOST REMOTE ACCESS                         -->
+  <!-- MODAL 6: UNIFIED USER LOGIN & ACCOUNT MANAGEMENT                      -->
   <!-- ===================================================================== -->
   <div id="modal-auth" class="modal-backdrop hidden">
-    <div class="modal-card modal-md">
+    <div class="modal-card modal-sm">
       <div class="modal-header">
-        <h3>🔐 账号密码登录 · 多用户隔离与本机远程访问</h3>
+        <h3>🔐 账号登录</h3>
         <button class="modal-close" data-close="modal-auth">✕</button>
       </div>
       <div class="modal-body">
-        <!-- Connection Target Box -->
-        <div class="auth-server-box">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <strong style="font-size:0.86rem;">🌐 连接服务器地址（本机或跨设备远程访问）</strong>
-            <span id="auth-server-status-pill" class="auth-pill">检测中...</span>
-          </div>
-          <div style="display:flex;gap:8px;margin-top:8px;">
-            <input type="text" id="auth-server-url-input" class="insp-input" placeholder="留空默认连接当前域名；跨设备/GitHub Pages 可填 http://本机局域网IP:8765 或穿透地址" />
-            <button id="btn-auth-connect-server" class="btn btn-outline btn-sm" style="white-space:nowrap;">连接测试</button>
-          </div>
-          <div id="auth-lan-urls-box" class="auth-lan-hint hidden"></div>
-        </div>
-
-        <!-- Auth Mode Tabs (shown when logged out or switching accounts) -->
+        <!-- Auth Mode Tabs (Unified entry for all users!) -->
         <div id="auth-forms-panel">
           <div class="auth-tabs">
-            <button class="auth-tab active" data-auth-tab="login">账号密码登录</button>
-            <button class="auth-tab" data-auth-tab="register">注册新用户</button>
+            <button class="auth-tab active" data-auth-tab="login">账号登录</button>
+            <button class="auth-tab" data-auth-tab="register">注册新账号</button>
           </div>
 
           <!-- Login Form -->
           <div id="auth-tab-login" class="auth-tab-pane">
-            <label>用户名（本机特权账号为 <code>host</code>）</label>
-            <input type="text" id="auth-login-username" class="insp-input" placeholder="例如：host 或您的注册用户名" autocomplete="username" />
+            <label>用户名</label>
+            <input type="text" id="auth-login-username" class="insp-input" placeholder="请输入用户名" autocomplete="username" />
             <label style="margin-top:10px;">密码</label>
             <input type="password" id="auth-login-password" class="insp-input" placeholder="请输入密码" autocomplete="current-password" />
-            <div class="auth-tip-box">
-              <strong>⚡ 本机特权账号（<code>host</code>）说明：</strong>
-              使用 <code>host</code> 账号登录后，无论在本机还是其他设备（手机 / iPad / 另一台电脑），均可查看管理<strong>本机全部文献库</strong>并直接调用<strong>本机 Antigravity（免 API Key）</strong>；普通注册账号拥有完全独立的私人文献库。
-            </div>
             <div id="auth-login-err" class="auth-error hidden"></div>
-            <div class="modal-footer" style="margin-top:14px;">
+            <div class="modal-footer" style="margin-top:16px;">
               <button class="btn btn-ghost" data-close="modal-auth">暂不登录</button>
-              <button id="btn-auth-submit-login" class="btn btn-primary">🔐 立即登录</button>
+              <button id="btn-auth-submit-login" class="btn btn-primary">🔐 登录</button>
             </div>
           </div>
 
@@ -720,7 +746,7 @@
             <label style="margin-top:10px;">设置密码（至少 4 位）</label>
             <input type="password" id="auth-reg-password" class="insp-input" placeholder="请输入密码" autocomplete="new-password" />
             <div id="auth-reg-err" class="auth-error hidden"></div>
-            <div class="modal-footer" style="margin-top:14px;">
+            <div class="modal-footer" style="margin-top:16px;">
               <button class="btn btn-ghost" data-close="modal-auth">取消</button>
               <button id="btn-auth-submit-reg" class="btn btn-primary">✨ 注册并登录</button>
             </div>
@@ -728,13 +754,13 @@
         </div>
 
         <!-- Logged-In Account Panel -->
-        <div id="auth-logged-in-panel" class="hidden" style="margin-top:14px;">
+        <div id="auth-logged-in-panel" class="hidden" style="margin-top:4px;">
           <div class="auth-profile-card">
             <div>
               <div style="font-size:1rem;font-weight:700;" id="auth-cur-display"></div>
               <div class="text-muted" style="font-size:0.82rem;margin-top:2px;" id="auth-cur-meta"></div>
             </div>
-            <span id="auth-cur-role-badge" class="auth-pill auth-pill-host">⚡ 本机特权账号</span>
+            <span id="auth-cur-role-badge" class="auth-pill">👤 已登录</span>
           </div>
 
           <div id="auth-change-pwd-box" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
@@ -821,6 +847,7 @@
   <div id="library-row-ctx-menu" class="bilingual-ctx-menu hidden">
     <button id="lib-ctx-relations" class="ctx-item ctx-item-primary">🔗 查看文献引用关联（被引 / 引用）</button>
     <button id="lib-ctx-graph" class="ctx-item">🕸️ 在文献关联图谱中定位</button>
+    <button id="lib-ctx-autofetch-pdf" class="ctx-item">📥 自动检测并获取全文 PDF</button>
     <div class="ctx-sep"></div>
     <button id="lib-ctx-read" class="ctx-item">📖 打开沉浸精读与批注</button>
     <button id="lib-ctx-delete" class="ctx-item" style="color:#dc2626;">🗑️ 从文献库删除</button>

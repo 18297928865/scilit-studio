@@ -11,6 +11,28 @@
 (function () {
   let _activePdfObjectUrl = null;
   let _cachedDirHandle = null;
+  const _pdfFetchInFlight = new Set();
+  const _autoTriedReaderPdf = new Set();
+  let _batchAutoFetchRunning = false;
+
+  function showStudioToast(message, type = "info", durationMs = 4200) {
+    let host = document.getElementById("scilit-toast-host");
+    if (!host) {
+      host = document.createElement("div");
+      host.id = "scilit-toast-host";
+      host.className = "scilit-toast-host";
+      document.body.appendChild(host);
+    }
+    const el = document.createElement("div");
+    el.className = `scilit-toast scilit-toast-${type}`;
+    el.textContent = message;
+    host.appendChild(el);
+    requestAnimationFrame(() => el.classList.add("show"));
+    setTimeout(() => {
+      el.classList.remove("show");
+      setTimeout(() => el.remove(), 260);
+    }, durationMs);
+  }
 
   function revokeActivePdfUrl() {
     if (_activePdfObjectUrl) {
@@ -277,23 +299,67 @@
         await attachPdfFileToCurrentPaper(paper, f);
       });
     } else {
+      // Automatically detect & try fetching missing PDF once when user opens Original PDF mode!
+      let autoResult = null;
+      if (!_autoTriedReaderPdf.has(paper.id)) {
+        _autoTriedReaderPdf.add(paper.id);
+        container.innerHTML = `
+          <div class="reader-blank-canvas">
+            <div class="blank-canvas-inner">
+              <div style="font-size:2.2rem;margin-bottom:8px;">🔍</div>
+              <h3 style="margin:0 0 8px;">检测到该文献尚未保存原始 PDF，正在自动联网获取...</h3>
+              <p class="text-muted" style="margin:0;">
+                正在依次检索 Unpaywall / OpenAlex / Europe PMC / Semantic Scholar / 预印本库开放全文，请稍候...
+              </p>
+            </div>
+          </div>
+        `;
+        autoResult = await window.autoEnsurePaperPdf(paper.id, { interactive: false, toast: false });
+        if (autoResult && autoResult.ok) {
+          return window.renderOriginalPdfInReader(paper);
+        }
+      }
+
       const doiUrl = paper.doi ? (paper.doi.startsWith("http") ? paper.doi : `https://doi.org/${paper.doi}`) : "";
+      const cands = (autoResult && Array.isArray(autoResult.candidates) ? autoResult.candidates : []).slice(0, 4);
+      const candHtml = cands.length
+        ? `<div class="pdf-cand-list">${cands.map(c => `<a href="${escapeHtml(c.url)}" target="_blank" rel="noopener" class="btn btn-outline btn-xs">🔗 ${escapeHtml(c.source || "候选链接")} ↗</a>`).join("")}</div>`
+        : "";
+      const reasonLine = autoResult?.reason
+        ? `<p style="margin:0 0 12px;color:#b45309;font-size:0.84rem;">ℹ️ 自动检索结果：${escapeHtml(autoResult.reason)}</p>`
+        : "";
+
       container.innerHTML = `
         <div class="reader-blank-canvas">
           <div class="blank-canvas-inner">
             <div style="font-size:2.2rem;margin-bottom:8px;">📄</div>
             <h3 style="margin:0 0 8px;">该条目尚未挂载原始 PDF 文件</h3>
+            ${reasonLine}
             <p class="text-muted" style="margin:0 0 16px;">
-              该文献可能是早期仅导入网页或通过标题/DOI 添加的条目。点击下方按钮选择原论文 PDF，即可在此直接内嵌阅览原版排版（${isServerSessionActive() ? "将自动同步至您的私有云端库" : "将自动保存在您的本地路径中"}）：
+              可尝试再次自动联网检索，或手动选择本地原论文 PDF 挂载（${isServerSessionActive() ? "将自动同步至您的私有云端库" : "将自动保存在您的本地路径中"}）：
             </p>
             <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+              <button id="btn-pdf-empty-autofetch" class="btn btn-primary">🌐 自动检索获取 PDF</button>
               <input type="file" id="pdf-empty-attach-input" accept=".pdf" class="hidden" />
-              <button id="btn-pdf-empty-attach" class="btn btn-primary">📂 选择并挂载原始 PDF</button>
+              <button id="btn-pdf-empty-attach" class="btn btn-outline">📂 手动选择并挂载 PDF</button>
               ${doiUrl ? `<a href="${escapeHtml(doiUrl)}" target="_blank" rel="noopener" class="btn btn-outline">🔗 前往原刊 DOI 页面 ↗</a>` : ""}
             </div>
+            ${candHtml}
           </div>
         </div>
       `;
+      container.querySelector("#btn-pdf-empty-autofetch")?.addEventListener("click", async e => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        btn.textContent = "⏳ 正在检索下载...";
+        const r = await window.autoEnsurePaperPdf(paper.id, { interactive: true, force: true, toast: true });
+        if (r && r.ok) {
+          await window.renderOriginalPdfInReader(paper);
+        } else {
+          btn.disabled = false;
+          btn.textContent = "🌐 重试自动获取 PDF";
+        }
+      });
       container.querySelector("#btn-pdf-empty-attach")?.addEventListener("click", () => {
         container.querySelector("#pdf-empty-attach-input")?.click();
       });
@@ -316,6 +382,12 @@
       }
     }
     await storageMgr.savePdfBlob(paper.id, file, paper);
+    const catItem = state.catalog.find(x => x.id === paper.id);
+    if (catItem) catItem.has_pdf = true;
+    paper.has_pdf = true;
+    window.updateAutoFetchPdfToolbarBtn?.();
+    if (typeof renderLibraryTable === "function") renderLibraryTable();
+    if (state.selectedPaperId === paper.id && typeof renderInspector === "function") renderInspector(paper.id);
     await window.renderOriginalPdfInReader(paper);
   }
 
@@ -675,5 +747,436 @@
         msgEl.textContent = "❌ 读取失败：" + err.message;
       }
     });
+
+    /* ====================== Auto-PDF Toolbar & Inspector Buttons ====================== */
+    document.getElementById("btn-toolbar-autofetch-pdfs")?.addEventListener("click", async () => {
+      if (_batchAutoFetchRunning) return;
+      const missing = (state.catalog || []).filter(p => !p.has_pdf);
+      if (missing.length === 0) {
+        showStudioToast("✅ 当前文献库中的所有论文均已保存原始 PDF！", "success");
+        return;
+      }
+      _batchAutoFetchRunning = true;
+      const btn = document.getElementById("btn-toolbar-autofetch-pdfs");
+      if (btn) btn.disabled = true;
+      let okCount = 0;
+      let failCount = 0;
+      try {
+        for (let i = 0; i < missing.length; i++) {
+          const item = missing[i];
+          if (btn) btn.textContent = `⏳ 自动补全 PDF (${i + 1}/${missing.length})...`;
+          const res = await window.autoEnsurePaperPdf(item.id, { interactive: false, toast: false });
+          if (res && res.ok) okCount++;
+          else failCount++;
+        }
+        await loadLibraryCatalog();
+        if (okCount > 0 && failCount === 0) {
+          showStudioToast(`✅ 已成功自动补全全部 ${okCount} 篇缺失 PDF！`, "success", 5200);
+        } else if (okCount > 0) {
+          showStudioToast(`✅ 已补全 ${okCount} 篇 PDF；另有 ${failCount} 篇为闭源/付费文献，可点击条目手动挂载。`, "info", 6000);
+        } else {
+          showStudioToast(`⚠️ 扫描了 ${missing.length} 篇缺失 PDF 的文献，均未找到可直接下载的开放获取全文（可能为付费期刊）。`, "warn", 6000);
+        }
+      } finally {
+        _batchAutoFetchRunning = false;
+        if (btn) btn.disabled = false;
+        window.updateAutoFetchPdfToolbarBtn();
+      }
+    });
+
+    document.getElementById("insp-btn-autofetch-pdf")?.addEventListener("click", async () => {
+      if (!state.selectedPaperId) return;
+      const p = state.catalog.find(x => x.id === state.selectedPaperId);
+      const btn = document.getElementById("insp-btn-autofetch-pdf");
+      const orig = btn ? btn.textContent : "";
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ 检索中...";
+      }
+      try {
+        await window.autoEnsurePaperPdf(state.selectedPaperId, {
+          interactive: true,
+          force: Boolean(p?.has_pdf),
+          toast: true
+        });
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          const updated = state.catalog.find(x => x.id === state.selectedPaperId);
+          btn.textContent = updated?.has_pdf ? "✅ 已存 PDF (重抓)" : (orig || "🌐 自动获取 PDF");
+        }
+      }
+    });
+
+    /* ====================== On-Demand Antigravity Port & Bridge Handlers ====================== */
+    document.getElementById("btn-toggle-agy-port-fields")?.addEventListener("click", () => {
+      const fields = document.getElementById("agy-port-config-fields");
+      fields?.classList.toggle("hidden");
+    });
+
+    const connectAgyPort = async () => {
+      const btn = document.getElementById("btn-connect-agy-port");
+      const msgEl = document.getElementById("agy-port-connect-msg");
+      const urlVal = (document.getElementById("agy-server-url-input")?.value || "").trim();
+      const pwdVal = document.getElementById("agy-host-pwd-input")?.value || "";
+      const lsPortVal = (document.getElementById("agy-ls-port-input")?.value || "").trim();
+      const lsTokenVal = (document.getElementById("agy-ls-token-input")?.value || "").trim();
+
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ 连接中...";
+      }
+      if (msgEl) {
+        msgEl.style.color = "var(--text-muted)";
+        msgEl.textContent = "正在检测端口并验证本机 Antigravity 连接...";
+      }
+
+      try {
+        window.scilitAuth.setServerBase(urlVal);
+        await window.scilitAI.probeEnvironment();
+
+        if (!window.scilitAI.serverOnline) {
+          if (msgEl) {
+            msgEl.style.color = "#dc2626";
+            msgEl.textContent = "❌ 无法连接到该服务端口/地址，请确认本机 SciLit Studio 已启动（默认 8765 端口）。";
+          }
+          if (typeof refreshAntigravityPortBoxUI === "function") refreshAntigravityPortBoxUI(true);
+          return;
+        }
+
+        // If connected to server, ensure `host` session token is established
+        if (!window.scilitAuth.isHost() || !window.scilitAuth.token) {
+          if (!pwdVal) {
+            document.getElementById("agy-host-pwd-wrap")?.classList.remove("hidden");
+            document.getElementById("agy-host-pwd-input")?.focus();
+            if (msgEl) {
+              msgEl.style.color = "#b45309";
+              msgEl.textContent = "🔑 已连通本机服务，请输入本机账号 (host) 密码以同步鉴权会话。";
+            }
+            return;
+          }
+          await window.scilitAuth.loginServer("host", pwdVal);
+          const pwdInput = document.getElementById("agy-host-pwd-input");
+          if (pwdInput) pwdInput.value = "";
+          await window.scilitAI.probeEnvironment();
+        }
+
+        // If user provided manual Antigravity internal LS port or CSRF token, apply it on backend
+        if (lsPortVal || lsTokenVal) {
+          const cfgResp = await window.scilitAuth.apiFetch("/api/antigravity/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ls_address: lsPortVal, csrf_token: lsTokenVal }),
+          });
+          if (!cfgResp.ok) {
+            const errData = await cfgResp.json().catch(() => ({}));
+            throw new Error(errData.detail || `更新 Antigravity 端口失败 (${cfgResp.status})`);
+          }
+          await window.scilitAI.probeEnvironment();
+        }
+
+        if (typeof updateAIBadgeUI === "function") updateAIBadgeUI();
+        if (typeof populateSettingsModal === "function") populateSettingsModal();
+        if (typeof refreshAntigravityPortBoxUI === "function") refreshAntigravityPortBoxUI(!window.scilitAI.antigravityReady);
+        window.updateStorageBadgeUI?.();
+
+        if (window.scilitAI.antigravityReady) {
+          window.scilitAI.saveSettings({
+            provider: "antigravity",
+            model: document.getElementById("setting-agy-model-select")?.value || "gemini-4-carbon-medium",
+          });
+          localStorage.removeItem("scilit_user_chose_external");
+          if (typeof updateAIBadgeUI === "function") updateAIBadgeUI();
+          if (typeof onAuthStateChanged === "function") await onAuthStateChanged();
+          if (msgEl) {
+            msgEl.style.color = "#059669";
+            msgEl.textContent = "✅ 已成功连通本机 Antigravity！现在可直接免 Key 使用翻译与对话。";
+          }
+          showStudioToast("⚡ 已连通本机 Antigravity 服务！", "success");
+        } else {
+          if (msgEl) {
+            msgEl.style.color = "#b45309";
+            msgEl.textContent = "⚠️ 已连通本机服务与 host 账号，但未检测到运行中的 Antigravity 语言服务；请从 Antigravity 内启动服务，或在上方展开填写内部端口与令牌。";
+          }
+        }
+      } catch (err) {
+        if (msgEl) {
+          msgEl.style.color = "#dc2626";
+          msgEl.textContent = "❌ 连接失败：" + (err?.message || String(err));
+        }
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "🔌 连接并启用本机 Antigravity";
+        }
+      }
+    };
+
+    document.getElementById("btn-connect-agy-port")?.addEventListener("click", connectAgyPort);
+    document.getElementById("agy-server-url-input")?.addEventListener("keydown", e => {
+      if (e.key === "Enter") connectAgyPort();
+    });
+    document.getElementById("agy-host-pwd-input")?.addEventListener("keydown", e => {
+      if (e.key === "Enter") connectAgyPort();
+    });
   });
+
+  /* ====================== Auto-PDF Detection & Multi-Source Fetch Engine ====================== */
+  window.updateAutoFetchPdfToolbarBtn = function () {
+    const btn = document.getElementById("btn-toolbar-autofetch-pdfs");
+    if (!btn) return;
+    if (_batchAutoFetchRunning) return;
+    const missing = (state.catalog || []).filter(p => !p.has_pdf).length;
+    if (missing > 0) {
+      btn.textContent = `📥 补全缺失 PDF (${missing})`;
+      btn.classList.add("btn-pdf-missing-alert");
+    } else {
+      btn.textContent = "✅ PDF 全库齐备";
+      btn.classList.remove("btn-pdf-missing-alert");
+    }
+  };
+
+  async function discoverOaPdfCandidatesInBrowser(doi, title, directUrl = "") {
+    const cleanDoi = String(doi || "").replace(/^https?:\/\/(dx\.)?doi\.org\//i, "").trim();
+    const candidates = [];
+    const seen = new Set();
+    const addCand = (source, url) => {
+      const u = String(url || "").trim();
+      if (!u || seen.has(u)) return;
+      seen.add(u);
+      candidates.push({ source, url: u });
+    };
+
+    if (directUrl) addCand("元数据直链", directUrl);
+
+    if (cleanDoi) {
+      // 1. Unpaywall (CORS-enabled public API)
+      try {
+        const r = await fetch(`https://api.unpaywall.org/v2/${encodeURIComponent(cleanDoi)}?email=scilit-studio@users.noreply.github.com`);
+        if (r.ok) {
+          const d = await r.json();
+          if (d?.best_oa_location?.url_for_pdf) addCand("Unpaywall OA", d.best_oa_location.url_for_pdf);
+          for (const loc of d?.oa_locations || []) {
+            if (loc?.url_for_pdf) addCand(`Unpaywall (${loc.host_type || "OA"})`, loc.url_for_pdf);
+          }
+        }
+      } catch (_) {}
+
+      // 2. OpenAlex (CORS-enabled)
+      try {
+        const r = await fetch(`https://api.openalex.org/works/https://doi.org/${encodeURIComponent(cleanDoi)}`);
+        if (r.ok) {
+          const d = await r.json();
+          if (d?.best_oa_location?.pdf_url) addCand("OpenAlex OA", d.best_oa_location.pdf_url);
+          if (d?.open_access?.oa_url) addCand("OpenAlex", d.open_access.oa_url);
+          for (const loc of d?.locations || []) {
+            if (loc?.pdf_url) addCand("OpenAlex Location", loc.pdf_url);
+          }
+        }
+      } catch (_) {}
+
+      // 3. Semantic Scholar
+      try {
+        const r = await fetch(`https://api.semanticscholar.org/graph/v1/paper/DOI:${encodeURIComponent(cleanDoi)}?fields=openAccessPdf`);
+        if (r.ok) {
+          const d = await r.json();
+          if (d?.openAccessPdf?.url) addCand("Semantic Scholar OA", d.openAccessPdf.url);
+        }
+      } catch (_) {}
+
+      // 4. arXiv shortcut
+      const arxivMatch = cleanDoi.match(/10\.48550\/arXiv\.([^\s]+)/i);
+      if (arxivMatch) addCand("arXiv PDF", `https://arxiv.org/pdf/${arxivMatch[1]}.pdf`);
+    } else if (title) {
+      try {
+        const r = await fetch(`https://api.openalex.org/works?search=${encodeURIComponent(title)}&per-page=3`);
+        if (r.ok) {
+          const d = await r.json();
+          const first = d?.results?.[0];
+          if (first?.best_oa_location?.pdf_url) addCand("OpenAlex 标题检索", first.best_oa_location.pdf_url);
+          if (first?.open_access?.oa_url) addCand("OpenAlex OA", first.open_access.oa_url);
+        }
+      } catch (_) {}
+    }
+
+    return candidates;
+  }
+
+  async function tryFetchPdfBlobInBrowser(candidates) {
+    for (const c of candidates) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 14000);
+        const r = await fetch(c.url, { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (!r.ok) continue;
+        const buf = await r.arrayBuffer();
+        if (buf.byteLength < 8192) continue;
+        const head = new TextDecoder("ascii").decode(new Uint8Array(buf.slice(0, 8)));
+        if (head.includes("%PDF-")) {
+          return {
+            ok: true,
+            blob: new Blob([buf], { type: "application/pdf" }),
+            source_name: c.source,
+            source_url: c.url,
+          };
+        }
+      } catch (_) {}
+    }
+    return { ok: false };
+  }
+
+  window.autoEnsurePaperPdf = async function (paperId, opts = {}) {
+    const { interactive = false, force = false, toast = false, directUrl = "" } = opts;
+    if (!paperId) return { ok: false, reason: "缺少文献 ID" };
+    if (_pdfFetchInFlight.has(paperId)) return { ok: false, reason: "正在获取中，请稍候" };
+
+    _pdfFetchInFlight.add(paperId);
+    try {
+      const catItem = (state.catalog || []).find(x => x.id === paperId);
+      const idbPaper = await idbGet("papers", paperId).catch(() => null);
+      const paperMeta = { ...(catItem || {}), ...(idbPaper || {}) };
+      const doi = (paperMeta.doi || "").trim();
+      const title = (paperMeta.title_en || paperMeta.title_zh || "").trim();
+
+      // 1. Detection: check whether PDF already exists locally or on server
+      if (!force) {
+        const existingLocal = await storageMgr.getLocalPdfBlob(paperId, paperMeta);
+        if (existingLocal) {
+          if (catItem) catItem.has_pdf = true;
+          window.updateAutoFetchPdfToolbarBtn();
+          return { ok: true, already_had_pdf: true, source_name: "本地已存在" };
+        }
+        if (isServerSessionActive() && paperMeta.has_pdf) {
+          return { ok: true, already_had_pdf: true, source_name: "云端/服务已存在" };
+        }
+      }
+
+      let finalRes = { ok: false, reason: "未找到可直接下载的公开 PDF", candidates: [] };
+
+      // 2A. Server-backed authenticated session -> backend discovers, downloads, verifies & saves to user library
+      if (isServerSessionActive()) {
+        const resp = await apiFetch(`/api/library/${encodeURIComponent(paperId)}/auto-fetch-pdf`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ force, doi, title, direct_url: directUrl }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.ok) {
+          finalRes = data;
+          if (catItem) {
+            catItem.has_pdf = true;
+            if (data.resolved_doi && !catItem.doi) catItem.doi = data.resolved_doi;
+          }
+          if (state.currentPaper?.id === paperId) {
+            state.currentPaper.has_pdf = true;
+          }
+          await loadLibraryCatalog();
+          if (state.selectedPaperId === paperId && typeof renderInspector === "function") renderInspector(paperId);
+          if (state.currentPaper?.id === paperId && state.readerLang === "pdf") {
+            await window.renderOriginalPdfInReader(state.currentPaper);
+          }
+        } else {
+          finalRes = {
+            ok: false,
+            reason: data.reason || data.detail || "未找到可直接下载的公开 PDF",
+            candidates: data.candidates || [],
+            resolved_doi: data.resolved_doi || "",
+          };
+        }
+      } else {
+        // 2B. Non-Host Local Storage / Offline GitHub Pages mode
+        let downloadedBlob = null;
+        let sourceName = "";
+        let sourceUrl = "";
+        let candidates = [];
+
+        // Try stateless CORS-free backend proxy first if a server happens to be reachable
+        if (window.scilitAI?.serverOnline) {
+          try {
+            const resp = await fetch(window.scilitAuth.apiUrl("/api/pdf/resolve-and-fetch"), {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ doi, title, direct_url: directUrl }),
+            });
+            if (resp.ok && (resp.headers.get("content-type") || "").includes("application/pdf")) {
+              downloadedBlob = await resp.blob();
+              sourceName = decodeURIComponent(resp.headers.get("X-PDF-Source") || "开放获取源");
+              sourceUrl = resp.headers.get("X-PDF-Source-URL") || "";
+            } else {
+              const errJson = await resp.json().catch(() => ({}));
+              candidates = errJson.candidates || [];
+              finalRes.reason = errJson.reason || finalRes.reason;
+            }
+          } catch (_) {}
+        }
+
+        // Pure browser-side OA discovery fallback (works on static GitHub Pages with zero backend!)
+        if (!downloadedBlob) {
+          const browserCands = await discoverOaPdfCandidatesInBrowser(doi, title, directUrl);
+          if (browserCands.length > 0) {
+            candidates = browserCands;
+            const fetched = await tryFetchPdfBlobInBrowser(browserCands);
+            if (fetched.ok) {
+              downloadedBlob = fetched.blob;
+              sourceName = fetched.source_name;
+              sourceUrl = fetched.source_url;
+            } else {
+              finalRes.reason = "已发现公开 PDF 链接，但受浏览器跨域 (CORS) 限制无法直接静默拉取；可点击下方链接下载后手动挂载。";
+            }
+          }
+        }
+
+        if (downloadedBlob) {
+          await storageMgr.savePdfBlob(paperId, downloadedBlob, paperMeta);
+          if (idbPaper) {
+            idbPaper.has_pdf = true;
+            await idbPut("papers", idbPaper);
+          }
+          if (catItem) catItem.has_pdf = true;
+          if (state.currentPaper?.id === paperId) state.currentPaper.has_pdf = true;
+          await loadLibraryCatalog();
+          if (state.selectedPaperId === paperId && typeof renderInspector === "function") renderInspector(paperId);
+          if (state.currentPaper?.id === paperId && state.readerLang === "pdf") {
+            await window.renderOriginalPdfInReader(state.currentPaper);
+          }
+          finalRes = {
+            ok: true,
+            has_pdf: true,
+            already_had_pdf: false,
+            size_bytes: downloadedBlob.size,
+            source_name: sourceName,
+            source_url: sourceUrl,
+          };
+        } else {
+          finalRes.candidates = candidates;
+        }
+      }
+
+      if (finalRes.ok) {
+        const kb = finalRes.size_bytes ? ` (${Math.round(finalRes.size_bytes / 1024)} KB)` : "";
+        const src = finalRes.source_name ? ` · 来源：${finalRes.source_name}` : "";
+        if (toast || interactive) {
+          showStudioToast(`✅ 已自动获取并保存原始 PDF${kb}${src}`, "success", 4800);
+        }
+      } else {
+        if (toast && !interactive) {
+          showStudioToast(`ℹ️ 暂未自动获取到开放 PDF：${finalRes.reason}`, "warn", 4600);
+        } else if (interactive) {
+          const candLinks = (finalRes.candidates || []).slice(0, 3).map(c => `- ${c.source}: ${c.url}`).join("\n");
+          const tip = candLinks
+            ? `\n\n可手动打开以下候选链接下载后，点击「📎 手动挂载 PDF」：\n${candLinks}`
+            : "\n\n该论文可能属于闭源订阅期刊，请通过校园网/图书馆下载后点击「📎 手动挂载 PDF」。";
+          alert(`⚠️ 自动获取 PDF 未成功\n原因：${finalRes.reason}${tip}`);
+        }
+        // Re-render table so clicked missing chip recovers from "⏳ 获取中..."
+        if (typeof renderLibraryTable === "function") renderLibraryTable();
+      }
+
+      window.updateAutoFetchPdfToolbarBtn();
+      return finalRes;
+    } finally {
+      _pdfFetchInFlight.delete(paperId);
+    }
+  };
 })();

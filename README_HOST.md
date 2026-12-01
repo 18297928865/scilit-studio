@@ -56,7 +56,7 @@
    - 双击项目根目录下的 [**`start_remote_tunnel.bat`**](./start_remote_tunnel.bat)（或在本机终端运行 `ssh -R 80:127.0.0.1:8765 nokey@localhost.run`）；
    - 终端会立即生成一个专属加密公网地址（形如 `https://xxxxxxxx.app.lhr.life`）：
      - **用法 A（直接打开）**：在手机流量或外网任意电脑浏览器直接打开该 `https://...` 地址，用 `host` 登录即可；
-     - **用法 B（GitHub Pages 远程连接）**：打开 `https://18297928865.github.io/scilit-studio/` → 点击右上角 **`🔐 账号`** → 在顶部「🌐 连接服务器地址」填入该 `https://xxxxxxxx.app.lhr.life` 地址并点击 **「连接测试」** → 显示 `🟢 已连接远程本机服务` 后，输入用户名 `host` 和密码登录即可。
+     - **用法 B（GitHub Pages 远程连接）**：打开 `https://18297928865.github.io/scilit-studio/` → 点击右上角 **`🔐 账号`** 用 `host` 账号直接登录（登录窗无需填端口）；**当需要调用本机 Antigravity 时**，点击 **`⚙️ AI 设置`** 选择 **`⚡ 本机 Antigravity 直连`**，在展开的「🔌 本机 Antigravity 端口与连接信息」中填入 `https://xxxxxxxx.app.lhr.life`（或本机端口）并点击 **「连接并启用本机 Antigravity」** 即可（若在本机浏览器直接打开网页，系统会自动探测本机 `127.0.0.1:8765` 免填直连）。
 3. **长期固定外网地址（Tailscale 组网 / Cloudflare 命名隧道）**：
    - 若希望拥有永不轮换的专属固定地址，可在电脑和手机同时安装登录免费版 **Tailscale**（开启 `tailscale serve --bg 8765` 获得固定 `https://<设备名>.<tailnet>.ts.net`），或登录自有 Cloudflare 域名账号绑定固定 Tunnel。
 

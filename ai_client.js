@@ -204,60 +204,81 @@ class SciLitAIClient {
 
   async probeEnvironment() {
     this.settings = this.loadSettings();
-    const hasRemote = !!(window.scilitAuth && window.scilitAuth.getServerBase());
-    if (location.protocol === "file:" && !hasRemote) {
-      this.serverOnline = false;
-      this.antigravityReady = false;
-      return;
-    }
-    try {
+    const auth = window.scilitAuth;
+    const tryStatusFetch = async (baseUrl, timeoutMs = 4500) => {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 6000);
-      const res = window.scilitAuth
-        ? await window.scilitAuth.apiFetch("/api/status", { signal: ctrl.signal })
-        : await fetch("/api/status", { signal: ctrl.signal });
-      clearTimeout(timer);
-      if (res.ok) {
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const headers = new Headers();
+        if (auth && auth.token) headers.set("Authorization", `Bearer ${auth.token}`);
+        const url = baseUrl ? `${baseUrl.replace(/\/+$/, "")}/api/status` : "/api/status";
+        const res = await fetch(url, { headers, signal: ctrl.signal });
+        clearTimeout(timer);
+        if (!res.ok) return null;
+        const ct = res.headers.get("content-type") || "";
+        if (!ct.includes("application/json")) return null;
         const data = await res.json();
-        this.serverOnline = !!data.local_backend;
-        this.antigravityReady = !!(data.antigravity && data.antigravity.available);
-        this.ghAvailable = !!data.gh_available;
-        if (window.scilitAuth) {
-          window.scilitAuth.lanUrls = data.lan_urls || [];
-          window.scilitAuth.hostAntigravityReady = !!(data.antigravity && data.antigravity.host_ready);
-          if (data.authenticated && data.user) {
-            window.scilitAuth.setSession(data.user, window.scilitAuth.token);
-          } else if (data.auth_required && !data.authenticated) {
-            // Token expired or not logged in on server
-            if (window.scilitAuth.token) window.scilitAuth.clearSession();
-          }
-        }
-        if (data.antigravity?.model_options?.length) {
-          const defaultGroupMap = Object.fromEntries(window.ANTIGRAVITY_DEFAULT_MODELS.map(m => [m.id, m.group]));
-          window.AI_PROVIDERS_CATALOG.antigravity.modelOptions = data.antigravity.model_options.map(m => ({
-            id: m.id,
-            label: m.label,
-            group: defaultGroupMap[m.id] || (m.id.startsWith("claude") ? "Claude 系列" : m.id.startsWith("gemini-4") ? "Gemini 4 系列" : m.id.startsWith("gemini") ? "Gemini Flash 系列" : "其他可选模型")
-          }));
-          window.AI_PROVIDERS_CATALOG.antigravity.models = data.antigravity.model_options.map(m => m.id);
-        }
-        // If authenticated as host with Antigravity ready and user hasn't explicitly overridden away:
-        if (this.antigravityReady && !localStorage.getItem("scilit_user_chose_external")) {
-          this.settings.provider = "antigravity";
-          const validIds = window.AI_PROVIDERS_CATALOG.antigravity.models;
-          if (!this.settings.model || !validIds.includes(this.settings.model)) {
-            this.settings.model = "gemini-4-carbon-medium";
-          }
-        } else if (!this.antigravityReady && this.settings.provider === "antigravity") {
-          this.settings.provider = "deepseek";
-          this.settings.model = "deepseek-chat";
-          this.settings.baseUrl = "https://api.deepseek.com/v1";
+        return data && data.local_backend ? data : null;
+      } catch (_) {
+        clearTimeout(timer);
+        return null;
+      }
+    };
+
+    let data = null;
+    if (auth && auth.getServerBase()) {
+      data = await tryStatusFetch(auth.getServerBase(), 5500);
+      if (auth) auth.autoDetectedBase = "";
+    } else {
+      if (location.protocol !== "file:") {
+        data = await tryStatusFetch("", 3000);
+        if (data && auth) auth.autoDetectedBase = "";
+      }
+      // If visiting static GitHub Pages on the host PC itself, silently auto-detect local 127.0.0.1:8765 without asking for port!
+      if (!data && location.hostname !== "127.0.0.1" && location.hostname !== "localhost") {
+        data = await tryStatusFetch("http://127.0.0.1:8765", 1600);
+        if (data && auth) auth.autoDetectedBase = "http://127.0.0.1:8765";
+      }
+    }
+
+    if (data) {
+      this.serverOnline = true;
+      this.antigravityReady = !!(data.antigravity && data.antigravity.available);
+      this.ghAvailable = !!data.gh_available;
+      if (auth) {
+        auth.lanUrls = data.lan_urls || [];
+        auth.hostAntigravityReady = !!(data.antigravity && data.antigravity.host_ready);
+        if (data.authenticated && data.user) {
+          auth.setSession(data.user, auth.token);
+        } else if (data.auth_required && !data.authenticated) {
+          // Only clear expired server token; preserve offline session if token was empty
+          if (auth.token) auth.clearSession();
         }
       }
-    } catch (_) {
+      if (data.antigravity?.model_options?.length) {
+        const defaultGroupMap = Object.fromEntries(window.ANTIGRAVITY_DEFAULT_MODELS.map(m => [m.id, m.group]));
+        window.AI_PROVIDERS_CATALOG.antigravity.modelOptions = data.antigravity.model_options.map(m => ({
+          id: m.id,
+          label: m.label,
+          group: defaultGroupMap[m.id] || (m.id.startsWith("claude") ? "Claude 系列" : m.id.startsWith("gemini-4") ? "Gemini 4 系列" : m.id.startsWith("gemini") ? "Gemini Flash 系列" : "其他可选模型")
+        }));
+        window.AI_PROVIDERS_CATALOG.antigravity.models = data.antigravity.model_options.map(m => m.id);
+      }
+      if (this.antigravityReady && !localStorage.getItem("scilit_user_chose_external")) {
+        this.settings.provider = "antigravity";
+        const validIds = window.AI_PROVIDERS_CATALOG.antigravity.models;
+        if (!this.settings.model || !validIds.includes(this.settings.model)) {
+          this.settings.model = "gemini-4-carbon-medium";
+        }
+      } else if (!this.antigravityReady && !(auth && auth.isHost()) && this.settings.provider === "antigravity") {
+        this.settings.provider = "deepseek";
+        this.settings.model = "deepseek-chat";
+        this.settings.baseUrl = "https://api.deepseek.com/v1";
+      }
+    } else {
       this.serverOnline = false;
       this.antigravityReady = false;
-      if (this.settings.provider === "antigravity") {
+      if (!(auth && auth.isHost()) && this.settings.provider === "antigravity") {
         this.settings.provider = "deepseek";
         this.settings.model = "deepseek-chat";
         this.settings.baseUrl = "https://api.deepseek.com/v1";
@@ -286,13 +307,24 @@ class SciLitAIClient {
 
   isConfigured() {
     const cfg = this.getActiveConfig();
-    if (cfg.provider === "antigravity") return this.serverOnline && this.antigravityReady;
+    if (cfg.provider === "antigravity") {
+      // Allow host to trigger on-demand Antigravity port setup right when invoking!
+      return (this.serverOnline && this.antigravityReady) || !!(window.scilitAuth && window.scilitAuth.isHost());
+    }
     if (cfg.provider === "ollama") return true;
     return !!cfg.apiKey;
   }
 
   async stream({ systemPrompt, userPrompt, history = [], onDelta, signal }) {
     const cfg = this.getActiveConfig();
+
+    // On-demand Antigravity port/bridge check: ONLY prompt for port/connection info when actually calling Antigravity!
+    if (cfg.provider === "antigravity" && (!this.serverOnline || !this.antigravityReady)) {
+      if (window.openAntigravityPortConfigPrompt) {
+        window.openAntigravityPortConfigPrompt();
+      }
+      throw new Error("尚未连通本机 Antigravity 端口，已在弹出的设置窗中打开「本机 Antigravity 端口与连接配置」，填入端口/地址连接后即可使用。");
+    }
 
     // Path 1: Local / Remote Host Server Proxy / Host Antigravity
     if (this.serverOnline && (cfg.provider === "antigravity" || cfg.apiKey || cfg.provider === "ollama")) {

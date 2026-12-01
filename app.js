@@ -275,9 +275,11 @@ async function loadLibraryCatalog() {
     } catch (_) {}
   }
 
-  // Merge browser IndexedDB papers & local metadata/annotation overrides
+  // Merge browser IndexedDB papers & local metadata/annotation/PDF overrides
   const localPapers = await idbGetAll("papers");
   const localAnns = await idbGetAll("annotations");
+  const localPdfs = await idbGetAll("pdf_blobs");
+  const localPdfSet = new Set(localPdfs.map(x => x.paper_id));
   const annCountMap = {};
   for (const a of localAnns) {
     annCountMap[a.paper_id] = (a.annotations || []).length;
@@ -287,6 +289,7 @@ async function loadLibraryCatalog() {
   for (const p of serverPapers) {
     mergedMap.set(p.id, {
       ...p,
+      has_pdf: Boolean(p.has_pdf || localPdfSet.has(p.id)),
       annotation_count: annCountMap[p.id] !== undefined ? Math.max(p.annotation_count || 0, annCountMap[p.id]) : (p.annotation_count || 0)
     });
   }
@@ -295,12 +298,15 @@ async function loadLibraryCatalog() {
     delete slim.rendered_html;
     delete slim.ai_context;
     slim.annotation_count = annCountMap[lp.id] || 0;
-    mergedMap.set(lp.id, { ...(mergedMap.get(lp.id) || {}), ...slim });
+    const prev = mergedMap.get(lp.id) || {};
+    slim.has_pdf = Boolean(prev.has_pdf || slim.has_pdf || localPdfSet.has(lp.id));
+    mergedMap.set(lp.id, { ...prev, ...slim });
   }
 
   // Apply deleted IDs in browser mode
   const deletedIds = new Set(JSON.parse(localStorage.getItem("scilit_deleted_ids__" + getActiveProfile()) || "[]"));
   state.catalog = Array.from(mergedMap.values()).filter(p => !deletedIds.has(p.id));
+  if (window.updateAutoFetchPdfToolbarBtn) window.updateAutoFetchPdfToolbarBtn();
 
   // Ensure collections include all paper collections (preserving user's custom order & auto-creating parent folders)
   for (const p of state.catalog) {
@@ -429,6 +435,10 @@ function renderLibraryTable() {
       ? `<span class="status-badge-mini done">已精译</span>`
       : `<span class="status-badge-mini pending">未翻译</span>`;
 
+    const pdfBadge = p.has_pdf
+      ? `<span class="status-badge-mini pdf-ready-chip" data-open-pdf-id="${escapeHtml(p.id)}" title="已保存原始 PDF，点击直接进入原始 PDF 阅读模式">📄 PDF</span>`
+      : `<button type="button" class="pdf-missing-chip" data-autofetch-id="${escapeHtml(p.id)}" title="检测到暂无原始 PDF，点击自动联网检索并下载保存 PDF">⚠️ 缺PDF·自动获取</button>`;
+
     const heatCellHtml = window.renderCitationHeatSquaresHtml
       ? window.renderCitationHeatSquaresHtml(p, citeIndex)
       : `<span>—</span>`;
@@ -436,7 +446,7 @@ function renderLibraryTable() {
     tr.innerHTML = `
       <td class="star-cell ${p.starred ? "starred" : ""}" title="切换星标">${p.starred ? "★" : "☆"}</td>
       <td>
-        <div class="row-title-zh">${escapeHtml(p.title_zh || p.title_en)}${statusBadge}</div>
+        <div class="row-title-zh">${escapeHtml(p.title_zh || p.title_en)}${statusBadge}${pdfBadge}</div>
         <div class="row-title-en">${escapeHtml(p.title_zh ? (p.title_en || "") : "")}</div>
       </td>
       <td><div class="row-title-en" style="-webkit-line-clamp:2">${escapeHtml(p.authors || "—")}</div></td>
@@ -473,6 +483,22 @@ function renderLibraryTable() {
     tr.querySelector(".row-open-btn").addEventListener("click", e => {
       e.stopPropagation();
       openPaperInReader(p.id);
+    });
+
+    tr.querySelector(".pdf-ready-chip")?.addEventListener("click", async e => {
+      e.stopPropagation();
+      await openPaperInReader(p.id);
+      setReaderLanguage("pdf");
+    });
+
+    tr.querySelector(".pdf-missing-chip")?.addEventListener("click", async e => {
+      e.stopPropagation();
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "⏳ 获取中...";
+      if (window.autoEnsurePaperPdf) {
+        await window.autoEnsurePaperPdf(p.id, { interactive: true });
+      }
     });
 
     tr.querySelector(".row-trans-btn")?.addEventListener("click", e => {
@@ -536,6 +562,11 @@ function renderInspector(paperId) {
     ghBtn.classList.remove("hidden");
   } else {
     ghBtn.classList.add("hidden");
+  }
+
+  const autoPdfBtn = document.getElementById("insp-btn-autofetch-pdf");
+  if (autoPdfBtn) {
+    autoPdfBtn.textContent = p.has_pdf ? "✅ 已存 PDF (重抓)" : "🌐 自动获取 PDF";
   }
 }
 
@@ -896,20 +927,25 @@ function bindTopBarAndModals() {
 
 function populateSettingsModal() {
   const ai = window.scilitAI;
+  const auth = window.scilitAuth;
   const banner = document.getElementById("local-agy-banner");
   if (ai.antigravityReady) {
     banner.classList.remove("hidden");
-    banner.innerHTML = "🟢 <strong>已检测到本机 Antigravity 服务在线！</strong> 选择「⚡ 本机 Antigravity 直连」即可免 API Key 直接翻译和对话。";
+    banner.innerHTML = "🟢 <strong>本机 Antigravity 已自动直连就绪！</strong> 无需填写任何 API Key 或端口即可直接翻译和对话。";
+  } else if (auth && auth.isHost()) {
+    banner.classList.remove("hidden");
+    banner.innerHTML = "⚡ <strong>您已登录本机账号（<code>host</code>）：</strong> 如需调用本机 Antigravity，请在下方选择「⚡ 本机 Antigravity 直连」并填写端口/连接地址；若使用外部 API 或零 Token 翻译则无需配置端口。";
   } else {
     banner.classList.remove("hidden");
-    banner.innerHTML = "🌐 <strong>当前为独立/在线网页模式：</strong> 请在下方任选您偏好的 AI 服务商（DeepSeek / Gemini / OpenAI / Claude / 硅基流动 / Ollama 等）并填入 API Key。";
+    banner.innerHTML = "🌐 <strong>AI 模型设置：</strong> 请在下方选择您偏好的 AI 服务商（DeepSeek / Gemini / OpenAI / Claude / 硅基流动 / Ollama 等），或使用下方「非 AI 零 Token 翻译」。";
   }
 
   const isLocalHost = location.hostname === "127.0.0.1" || location.hostname === "localhost";
+  const canPickAgy = ai.antigravityReady || isLocalHost || !!(auth && auth.isHost());
   const sel = document.getElementById("setting-provider");
   sel.innerHTML = "";
   for (const [key, info] of Object.entries(window.AI_PROVIDERS_CATALOG)) {
-    if (info.localOnly && !ai.antigravityReady && !isLocalHost) continue;
+    if (info.localOnly && !canPickAgy) continue;
     const opt = document.createElement("option");
     opt.value = key;
     opt.textContent = info.name;
@@ -921,6 +957,64 @@ function populateSettingsModal() {
   document.getElementById("setting-test-result").textContent = "";
   populateMTSettingsSection();
 }
+
+function refreshAntigravityPortBoxUI(forceExpand = false) {
+  const ai = window.scilitAI;
+  const auth = window.scilitAuth;
+  const pill = document.getElementById("agy-port-status-pill");
+  const fields = document.getElementById("agy-port-config-fields");
+  const toggleBtn = document.getElementById("btn-toggle-agy-port-fields");
+  const urlInput = document.getElementById("agy-server-url-input");
+  const pwdWrap = document.getElementById("agy-host-pwd-wrap");
+  const lanBox = document.getElementById("agy-lan-urls-box");
+  if (!pill || !fields) return;
+
+  if (urlInput && !urlInput.value) {
+    urlInput.value = auth ? auth.getServerBase() : "";
+  }
+
+  if (ai.serverOnline && ai.antigravityReady) {
+    pill.textContent = "🟢 已连通本机 Antigravity";
+    pill.className = "auth-pill auth-pill-online";
+    toggleBtn?.classList.remove("hidden");
+    fields.classList.toggle("hidden", !forceExpand);
+    pwdWrap?.classList.add("hidden");
+  } else {
+    pill.textContent = ai.serverOnline ? "🟡 待配置 Antigravity 端口/登录" : "⚪ 待连接本机服务端口";
+    pill.className = "auth-pill";
+    toggleBtn?.classList.add("hidden");
+    fields.classList.remove("hidden");
+    // Only ask password here if user isn't authenticated with a server token yet!
+    pwdWrap?.classList.toggle("hidden", !!(ai.serverOnline && auth?.isHost() && auth?.token));
+  }
+
+  if (lanBox) {
+    if (ai.serverOnline && auth?.lanUrls?.length > 0) {
+      lanBox.classList.remove("hidden");
+      lanBox.innerHTML = `📡 当前本机内网端口地址：` + auth.lanUrls.map(u => `<code>${escapeHtml(u)}</code>`).join(" &nbsp; ");
+    } else {
+      lanBox.classList.add("hidden");
+    }
+  }
+}
+
+window.openAntigravityPortConfigPrompt = function () {
+  populateSettingsModal();
+  const sel = document.getElementById("setting-provider");
+  if (sel) {
+    if (!sel.querySelector('option[value="antigravity"]')) {
+      const opt = document.createElement("option");
+      opt.value = "antigravity";
+      opt.textContent = window.AI_PROVIDERS_CATALOG.antigravity.name;
+      sel.prepend(opt);
+    }
+    sel.value = "antigravity";
+    updateSettingsFieldsForProvider("antigravity");
+  }
+  refreshAntigravityPortBoxUI(true);
+  document.getElementById("modal-settings")?.classList.remove("hidden");
+  setTimeout(() => document.getElementById("agy-server-url-input")?.focus(), 60);
+};
 
 function updateSettingsFieldsForProvider(provider) {
   const cat = window.AI_PROVIDERS_CATALOG[provider] || window.AI_PROVIDERS_CATALOG.custom;
@@ -961,6 +1055,7 @@ function updateSettingsFieldsForProvider(provider) {
       ? saved.model
       : (cat.defaultModel || "gemini-4-carbon-medium");
     agySel.value = targetId;
+    refreshAntigravityPortBoxUI(false);
   } else {
     document.getElementById("setting-apikey").value = (saved.apiKeys && saved.apiKeys[provider]) || "";
     document.getElementById("setting-baseurl").value = (provider === saved.provider && saved.baseUrl) ? saved.baseUrl : (cat.baseUrl || "");
@@ -1242,6 +1337,14 @@ async function handleDoiOrTitleSearch() {
         await loadLibraryCatalog();
         selectPaperRow(pid);
         document.getElementById("modal-doi-search").classList.add("hidden");
+        // Automatically detect & fetch full-text PDF in background right after DOI/Title ingest!
+        if (window.autoEnsurePaperPdf) {
+          window.autoEnsurePaperPdf(pid, {
+            interactive: false,
+            toast: true,
+            directUrl: item.oa_pdf_url || ""
+          });
+        }
       });
 
       listEl.appendChild(card);
@@ -2679,38 +2782,12 @@ function openAuthModal() {
 function refreshAuthModalUI(forceForms = false) {
   const auth = window.scilitAuth;
   const ai = window.scilitAI;
-  const urlInput = document.getElementById("auth-server-url-input");
-  const statusPill = document.getElementById("auth-server-status-pill");
-  const lanBox = document.getElementById("auth-lan-urls-box");
   const formsPanel = document.getElementById("auth-forms-panel");
   const loggedPanel = document.getElementById("auth-logged-in-panel");
   const errLogin = document.getElementById("auth-login-err");
   const errReg = document.getElementById("auth-reg-err");
   if (errLogin) errLogin.classList.add("hidden");
   if (errReg) errReg.classList.add("hidden");
-
-  if (urlInput) urlInput.value = auth.getServerBase();
-  if (statusPill) {
-    if (ai.serverOnline) {
-      statusPill.textContent = auth.getServerBase() ? "🟢 已连接远程本机服务" : "🟢 已连接本地服务";
-      statusPill.className = "auth-pill auth-pill-online";
-    } else {
-      statusPill.textContent = "⚪ 离线模式（浏览器本地账号）";
-      statusPill.className = "auth-pill";
-    }
-  }
-
-  if (lanBox) {
-    if (ai.serverOnline && auth.lanUrls && auth.lanUrls.length > 0) {
-      lanBox.classList.remove("hidden");
-      lanBox.innerHTML =
-        `📡 <strong>跨设备访问本机地址（同 Wi-Fi / 局域网直接打开，或填到其他设备的上方输入框）：</strong><br/>` +
-        auth.lanUrls.map(u => `<code>${escapeHtml(u)}</code>`).join(" &nbsp; ") +
-        `<br/><span>外网访问可将本机 <code>8765</code> 端口通过 Cloudflare Tunnel / Tailscale 映射后填入上方地址，再用 <code>host</code> 账号登录即可。</span>`;
-    } else {
-      lanBox.classList.add("hidden");
-    }
-  }
 
   const loggedIn = auth.isLoggedIn() && !forceForms;
   formsPanel.classList.toggle("hidden", loggedIn);
@@ -2720,18 +2797,18 @@ function refreshAuthModalUI(forceForms = false) {
     document.getElementById("auth-cur-display").textContent =
       `${auth.user.display_name || auth.user.username} (${auth.user.username})`;
     document.getElementById("auth-cur-meta").textContent = auth.isHost()
-      ? "可访问本机主文献库，并已解锁本机 Antigravity 免 Key 直连"
-      : (ai.serverOnline ? "独立服务器私人文献库（与本机特权库完全隔离）" : "浏览器本地离线独立空间");
+      ? "本机用户 · 默认云端私有库存储，可在「⚙️ AI 设置」中按需连接本机 Antigravity"
+      : "独立个人文献空间 · 文件默认存储在本地设备";
     const badge = document.getElementById("auth-cur-role-badge");
     if (auth.isHost()) {
-      badge.textContent = "⚡ 本机特权账号 (Host)";
+      badge.textContent = "⚡ 本机账号";
       badge.className = "auth-pill auth-pill-host";
     } else {
-      badge.textContent = ai.serverOnline ? "👤 服务器普通账号" : "💻 离线本地账号";
+      badge.textContent = "👤 个人账号";
       badge.className = "auth-pill";
     }
     const pwdBox = document.getElementById("auth-change-pwd-box");
-    if (pwdBox) pwdBox.classList.toggle("hidden", !ai.serverOnline);
+    if (pwdBox) pwdBox.classList.toggle("hidden", !(ai.serverOnline && auth.token));
   }
 }
 
@@ -2762,34 +2839,16 @@ function bindAuthModalEvents() {
     });
   });
 
-  // Connect / test remote host server URL
-  document.getElementById("btn-auth-connect-server")?.addEventListener("click", async () => {
-    const val = document.getElementById("auth-server-url-input").value.trim();
-    const btn = document.getElementById("btn-auth-connect-server");
-    const orig = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = "连接中...";
-    try {
-      window.scilitAuth.setServerBase(val);
-      await window.scilitAI.probeEnvironment();
-      updateAIBadgeUI();
-      refreshAuthModalUI();
-      if (val && !window.scilitAI.serverOnline) {
-        alert(`无法连接到服务器：${val}\n请确认目标电脑已启动 SciLit Studio，且防火墙已放行 8765 端口。`);
-      }
-    } finally {
-      btn.disabled = false;
-      btn.textContent = orig;
-    }
-  });
-
-  // Submit Login
+  // Unified Login Submit (seamlessly checks local/connected server first, falls back to local account)
   const doLogin = async () => {
     const u = document.getElementById("auth-login-username").value.trim();
     const p = document.getElementById("auth-login-password").value;
     const errEl = document.getElementById("auth-login-err");
     errEl.classList.add("hidden");
     try {
+      if (!window.scilitAI.serverOnline) {
+        await window.scilitAI.probeEnvironment();
+      }
       if (window.scilitAI.serverOnline) {
         await window.scilitAuth.loginServer(u, p);
       } else {

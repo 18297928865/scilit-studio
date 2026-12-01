@@ -695,6 +695,12 @@
         switchWorkspaceView("graph");
       }
     });
+    document.getElementById("lib-ctx-autofetch-pdf")?.addEventListener("click", async () => {
+      hideLibCtx();
+      if (_ctxTargetPaperId && window.autoEnsurePaperPdf) {
+        await window.autoEnsurePaperPdf(_ctxTargetPaperId, { interactive: true });
+      }
+    });
     document.getElementById("lib-ctx-read")?.addEventListener("click", () => {
       hideLibCtx();
       if (_ctxTargetPaperId) openPaperInReader(_ctxTargetPaperId);

@@ -1,9 +1,8 @@
 /**
- * SciLit Studio — Unified Authentication & Remote Host Bridge Client
- * Supports:
- * 1. Server Account Login/Register (Host `host` privilege account + isolated standard accounts)
- * 2. Remote Host Connection (access this machine's library & Antigravity from LAN / tunnel / GitHub Pages)
- * 3. Offline Browser-Only Password Accounts (when visiting static GitHub Pages without a server)
+ * SciLit Studio — Unified Authentication & On-Demand Antigravity Bridge Client
+ * - Unified single login entry for both `host` and standard users (no port clutter in login!)
+ * - Automatic localhost (`127.0.0.1:8765`) detection when running on the host PC
+ * - Remote/port bridge configuration is deferred strictly to when calling Local Antigravity
  */
 
 (function () {
@@ -17,7 +16,6 @@
       const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
       return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
     }
-    // Simple deterministic fallback for insecure non-HTTPS LAN if subtle unavailable
     let h = 2166136261;
     for (let i = 0; i < str.length; i++) {
       h ^= str.charCodeAt(i);
@@ -29,6 +27,7 @@
   class SciLitAuthClient {
     constructor() {
       this.serverBase = (localStorage.getItem(KEY_SERVER_BASE) || "").replace(/\/+$/, "");
+      this.autoDetectedBase = ""; // e.g. "http://127.0.0.1:8765" when visiting GitHub Pages on the host PC itself
       this.token = localStorage.getItem(KEY_TOKEN) || "";
       this.user = this._loadStoredUser();
       this.lanUrls = [];
@@ -45,7 +44,13 @@
     }
 
     setServerBase(url) {
-      this.serverBase = (url || "").trim().replace(/\/+$/, "");
+      let val = (url || "").trim().replace(/\/+$/, "");
+      if (val && /^\d{2,5}$/.test(val)) {
+        val = `http://127.0.0.1:${val}`;
+      } else if (val && !/^https?:\/\//i.test(val)) {
+        val = `http://${val}`;
+      }
+      this.serverBase = val;
       if (this.serverBase) {
         localStorage.setItem(KEY_SERVER_BASE, this.serverBase);
       } else {
@@ -57,16 +62,22 @@
       return this.serverBase;
     }
 
+    getEffectiveBase() {
+      return this.serverBase || this.autoDetectedBase || "";
+    }
+
     apiUrl(path) {
       const clean = path.startsWith("/") ? path : `/${path}`;
-      return this.serverBase ? `${this.serverBase}${clean}` : clean;
+      const base = this.getEffectiveBase();
+      return base ? `${base}${clean}` : clean;
     }
 
     assetUrl(relPath) {
       if (!relPath) return "";
       if (/^(https?:|data:|blob:)/i.test(relPath)) return relPath;
       const clean = relPath.replace(/^\/+/, "");
-      const full = this.serverBase ? `${this.serverBase}/${clean}` : clean;
+      const base = this.getEffectiveBase();
+      const full = base ? `${base}/${clean}` : clean;
       if (this.token && (clean.startsWith("library/") || clean.startsWith("user-library/"))) {
         const sep = full.includes("?") ? "&" : "?";
         return `${full}${sep}token=${encodeURIComponent(this.token)}`;
@@ -141,7 +152,7 @@
 
     async logoutServer() {
       try {
-        if (window.scilitAI?.serverOnline) {
+        if (window.scilitAI?.serverOnline && this.token) {
           await this.apiFetch("/api/auth/logout", { method: "POST" });
         }
       } catch (_) {}
@@ -172,8 +183,9 @@
       const uname = (username || "").trim().toLowerCase();
       if (!/^[a-z0-9_\-]{3,32}$/.test(uname)) throw new Error("用户名需为 3–32 位字母、数字、下划线或短横线");
       if (!password || password.length < 4) throw new Error("密码至少 4 位");
+      if (uname === "host") throw new Error("host 为系统保留账号，请直接切换至「登录」页使用");
       const users = this._getOfflineUsers();
-      if (users[uname]) throw new Error("该离线用户名已存在，请直接登录");
+      if (users[uname]) throw new Error("该用户名已存在，请直接登录");
       const salt = Math.random().toString(36).slice(2, 12);
       const hash = await sha256Hex(`${salt}:${password}`);
       users[uname] = {
@@ -192,11 +204,27 @@
     async loginOffline(username, password) {
       const uname = (username || "").trim().toLowerCase();
       const users = this._getOfflineUsers();
+      // Unified `host` login even before a remote server/port is configured:
+      // initializes/verifies local host profile, and seamlessly upgrades to full server token once port is connected in Antigravity settings!
+      if (uname === "host" && !users["host"]) {
+        if (!password || password.length < 4) throw new Error("请输入密码");
+        const salt = "scilit_host_init";
+        const hash = await sha256Hex(`${salt}:${password}`);
+        users["host"] = { username: "host", display_name: "本机用户 (host)", salt, hash, role: "host" };
+        localStorage.setItem(KEY_LOCAL_USERS, JSON.stringify(users));
+      }
       const rec = users[uname];
-      if (!rec) throw new Error("离线账号不存在，请先注册或连接本机服务器");
+      if (!rec) throw new Error("账号不存在，请先注册新用户");
       const hash = await sha256Hex(`${rec.salt}:${password || ""}`);
       if (hash !== rec.hash) throw new Error("密码错误");
-      const pub = { username: uname, display_name: rec.display_name, role: "offline", is_host: false, can_use_antigravity: false };
+      const isHost = uname === "host";
+      const pub = {
+        username: uname,
+        display_name: rec.display_name || uname,
+        role: isHost ? "host" : "offline",
+        is_host: isHost,
+        can_use_antigravity: isHost,
+      };
       this.setSession(pub, "");
       return pub;
     }
