@@ -199,20 +199,22 @@ function renderMarkdownWithFigRefs(mdText) {
 function normalizeFigKeyFromText(raw) {
   const s = String(raw || "").trim();
   if (!s) return "";
+  // Never confuse Table references with Figures!
+  if (/\btables?\b|附表|补充表|扩展(?:数据)?表/i.test(s)) return "";
   if (/graphical\s*abstract|图文摘要|\bga\b/i.test(s)) return "fig-ga";
   if (/video|movie|视频/i.test(s)) {
     const nm = s.match(/(\d+)/);
     return nm ? `video-s${nm[1]}` : "sec-supp";
   }
-  if (/extended\s+data|扩展数据图/i.test(s)) {
+  if (/extend(?:ed)?\s+data|扩展(?:数据)?图|\bed\s+figs?\.?/i.test(s)) {
     const nm = s.match(/(\d+)/);
     return nm ? `ed-fig-${nm[1]}` : "sec-supp";
   }
-  if (/(?:Figure|Fig\.?|Figs\.?|补充图|附图)\s*S\s*(\d+)/i.test(s) || /^#?fig-?s(\d+)/i.test(s) || /\bS(\d+)[A-Za-z]?\b/.test(s)) {
-    const nm = s.match(/S\s*(\d+)/i);
+  if (/(?:supplemental|supplementary)\s+(?:figures?|figs?\.?)/i.test(s) || /(?:Figure|Fig\.?|Figs\.?|补充图|附图)\s*S\s*(\d+)/i.test(s) || /^#?fig-?s(\d+)/i.test(s)) {
+    const nm = s.match(/S?\s*(\d+)/i);
     return nm ? `fig-s${nm[1]}` : "sec-supp";
   }
-  const m = s.match(/(?:Figures?|Figs?\.?|图|^#?fig(?:ure)?-?)\s*(\d+)/i) || s.match(/(\d+)/);
+  const m = s.match(/(?:Figures?|Figs?\.?|图|^#?fig(?:ure)?-?)\s*(\d+)/i) || (/^\d+$/.test(s) ? [s, s] : null);
   return m ? `fig-${m[1]}` : "";
 }
 
@@ -2181,7 +2183,7 @@ function autoLinkifyFigureRefsInDOM(root) {
       if (p.closest("a, button, figcaption, .figure-img-caption, h1, h2, h3, h4, code, pre, script, style")) {
         return NodeFilter.FILTER_REJECT;
       }
-      return /(?:Figures?|Figs?\.?|Extended\s+Data\s+Figs?\.?|Videos?|Movies?|补充图|附图|图)\s*S?\s*\d+/i.test(node.nodeValue || "")
+      return /(?:Extend(?:ed)?\s+Data\s+(?:Figures?|Figs?\.?)|(?:Supplemental|Supplementary)\s+(?:Figures?|Figs?\.?)|Figures?|Figs?\.?|Videos?|Movies?|扩展(?:数据)?图|补充图|附图|图)\s*S?\s*\d+/i.test(node.nodeValue || "")
         ? NodeFilter.FILTER_ACCEPT
         : NodeFilter.FILTER_SKIP;
     }
@@ -2191,7 +2193,7 @@ function autoLinkifyFigureRefsInDOM(root) {
   let cur;
   while ((cur = walker.nextNode())) textNodes.push(cur);
 
-  const refRe = /(\b(?:Extended\s+Data\s+Figs?\.?|Figures?|Figs?\.?|Videos?|Movies?)\s*S?\s*\d+[A-Za-z]?(?:\s*(?:,|and|&|–|-|to)\s*S?\s*\d*[A-Za-z]?)*|(?:补充图|附图|图)\s*S?\s*\d+[A-Za-z]?)/gi;
+  const refRe = /(\b(?:Extend(?:ed)?\s+Data\s+(?:Figures?|Figs?\.?)|(?:Supplemental|Supplementary)\s+(?:Figures?|Figs?\.?)|Figures?|Figs?\.?|Videos?|Movies?)\s*S?\s*\d+[A-Za-z]?(?:\s*(?:,|and|&|–|-|to)\s*S?\s*\d*[A-Za-z]?)*|(?:扩展(?:数据)?图|补充图|附图|图)\s*S?\s*\d+[A-Za-z]?)/gi;
 
   for (const tNode of textNodes) {
     const raw = tNode.nodeValue || "";
@@ -2204,11 +2206,16 @@ function autoLinkifyFigureRefsInDOM(root) {
     let m;
     while ((m = refRe.exec(raw)) !== null) {
       if (m.index > last) frag.appendChild(document.createTextNode(raw.slice(last, m.index)));
-      const a = document.createElement("a");
-      a.className = "fig-ref";
-      a.href = resolveFigHref(m[0]);
-      a.textContent = m[0];
-      frag.appendChild(a);
+      const href = resolveFigHref(m[0]);
+      if (href && href !== "#") {
+        const a = document.createElement("a");
+        a.className = "fig-ref";
+        a.href = href;
+        a.textContent = m[0];
+        frag.appendChild(a);
+      } else {
+        frag.appendChild(document.createTextNode(m[0]));
+      }
       last = m.index + m[0].length;
     }
     if (last < raw.length) frag.appendChild(document.createTextNode(raw.slice(last)));
@@ -2218,9 +2225,17 @@ function autoLinkifyFigureRefsInDOM(root) {
 
 function findSmartFigureTarget(article, rawHref, labelText = "") {
   if (!article) return null;
+  if (/\btables?\b|附表|补充表|扩展(?:数据)?表/i.test(labelText)) return null;
   const cleanId = String(rawHref || "").replace(/^#+/, "").trim();
+  const labelKey = normalizeFigKeyFromText(labelText);
 
-  // 1. Direct ID match (exact or case-insensitive)
+  // 1. Prefer canonical labelKey if rawHref was mis-resolved (e.g. "Extend Data Fig. 1" had href="#fig-1")
+  if (labelKey && cleanId && normalizeFigKeyFromText(cleanId) !== labelKey) {
+    const byLabelKey = article.querySelector(`[data-fig-key="${CSS.escape(labelKey)}"]`) || article.querySelector(`[id="${CSS.escape(labelKey)}"]`);
+    if (byLabelKey) return byLabelKey;
+  }
+
+  // 2. Direct ID match (exact or case-insensitive)
   if (cleanId) {
     const direct = article.querySelector(`[id="${CSS.escape(cleanId)}"]`) || document.getElementById(cleanId);
     if (direct && article.contains(direct)) return direct;
@@ -2229,30 +2244,33 @@ function findSmartFigureTarget(article, rawHref, labelText = "") {
     if (ci) return ci;
   }
 
-  // 2. Canonical `data-fig-key` match (`fig-1` <-> `fig1` <-> `figure-1`, `fig-s1` <-> `fig-S1`)
-  const key = normalizeFigKeyFromText(cleanId) || normalizeFigKeyFromText(labelText);
+  // 3. Canonical `data-fig-key` match (`fig-1` <-> `fig1`, `fig-s1` <-> `fig-S1`, `ed-fig-1`)
+  const key = labelKey || normalizeFigKeyFromText(cleanId);
   if (key) {
     const byKey = article.querySelector(`[data-fig-key="${CSS.escape(key)}"]`);
     if (byKey) return byKey;
 
-    // 3. Variant ID fallbacks (`fig-1` -> `fig1`, `figure1`, `figure-1`)
-    const numMatch = key.match(/^fig-(s?)(\d+)$/i);
+    // 4. Variant ID fallbacks (`fig-1` -> `fig1`, `ed-fig-1` <-> `fig-S1`)
+    const numMatch = key.match(/^(?:ed-)?fig-(s?)(\d+)$/i);
     if (numMatch) {
+      const isEd = key.startsWith("ed-");
       const sPart = numMatch[1] ? "s" : "";
       const n = numMatch[2];
-      const candidates = [
-        `fig-${sPart}${n}`, `fig-${sPart.toUpperCase()}${n}`,
-        `fig${sPart}${n}`, `fig${sPart.toUpperCase()}${n}`,
-        `figure-${sPart}${n}`, `figure${sPart}${n}`,
-        `supp-fig-${n}`, `ed-fig-${n}`, `ed-fig${n}`,
-      ];
+      const candidates = isEd
+        ? [`ed-fig-${n}`, `ed-fig${n}`, `fig-S${n}`, `fig-s${n}`, `supp-fig-${n}`]
+        : [
+            `fig-${sPart}${n}`, `fig-${sPart.toUpperCase()}${n}`,
+            `fig${sPart}${n}`, `fig${sPart.toUpperCase()}${n}`,
+            `figure-${sPart}${n}`, `figure${sPart}${n}`,
+            ...(sPart ? [`ed-fig-${n}`, `supp-fig-${n}`] : []),
+          ];
       for (const cid of candidates) {
         const hit = article.querySelector(`[id="${CSS.escape(cid)}"]`);
         if (hit) return hit;
       }
     }
 
-    // 4. Fallback to Supplementary section if a specific supplementary figure wasn't cropped
+    // 5. Fallback to Supplementary section if a specific supplementary figure wasn't cropped
     if (key.startsWith("fig-s") || key.startsWith("video-s") || key.startsWith("ed-fig") || key === "sec-supp") {
       const suppSec = article.querySelector("#sec-supp-materials, #sec-supp-figs, #sec-supp-movies");
       if (suppSec) return suppSec;
@@ -2328,8 +2346,17 @@ function renderReaderTOC() {
     let title = "";
     if (el.tagName === "FIGURE") {
       li.className = "toc-fig";
-      const capText = el.querySelector("figcaption")?.textContent?.trim() || el.id;
-      title = "🖼️ " + capText.slice(0, 38) + (capText.length > 38 ? "..." : "");
+      const capEl = el.querySelector("figcaption");
+      let capText = "";
+      if (capEl) {
+        const clone = capEl.cloneNode(true);
+        clone.querySelectorAll(".supp-verbatim-tag").forEach(tag => tag.remove());
+        capText = (clone.textContent || "").replace(/\s+/g, " ").trim();
+      }
+      if (!capText) {
+        capText = el.querySelector("img")?.getAttribute("alt") || el.id;
+      }
+      title = "🖼️ " + capText.slice(0, 42) + (capText.length > 42 ? "..." : "");
     } else {
       if (el.tagName === "H3") li.className = "toc-h3";
       title = el.textContent.trim();
@@ -2339,7 +2366,7 @@ function renderReaderTOC() {
     a.textContent = title;
     a.addEventListener("click", e => {
       e.preventDefault();
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      scrollReaderToElement(el);
     });
     li.appendChild(a);
     toc.appendChild(li);
