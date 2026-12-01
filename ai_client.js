@@ -516,6 +516,171 @@ class SciLitAIClient {
     }
     return full;
   }
+
+  /* ====================== Non-AI Machine Translation (Zero LLM Tokens!) ====================== */
+  getActiveMTConfig() {
+    const engine = this.settings.mtEngine || "google_free";
+    const creds = (this.settings.mtCredentials && this.settings.mtCredentials[engine]) || {};
+    const cat = (window.MT_ENGINES_CATALOG && window.MT_ENGINES_CATALOG[engine]) || { name: "免费机器翻译" };
+    return {
+      engine,
+      engineName: cat.name,
+      appId: creds.appId || "",
+      secretKey: creds.secretKey || "",
+    };
+  }
+
+  async translateNonAI(texts, { source = "en", target = "zh-CN", signal } = {}) {
+    const arr = Array.isArray(texts) ? texts : [String(texts || "")];
+    if (arr.length === 0) return [];
+    const mt = this.getActiveMTConfig();
+
+    // 1. Prefer local/remote Python backend proxy (supports Google Free, Baidu, Youdao, DeepL cleanly without CORS issues)
+    if (this.serverOnline) {
+      const fetchFn = window.scilitAuth ? window.scilitAuth.apiFetch.bind(window.scilitAuth) : fetch;
+      const resp = await fetchFn("/api/mt/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          engine: mt.engine,
+          texts: arr,
+          app_id: mt.appId,
+          secret_key: mt.secretKey,
+          source,
+          target,
+        }),
+        signal,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || `非 AI 翻译请求失败 (${resp.status})`);
+      }
+      return data.translations || arr;
+    }
+
+    // 2. Pure Browser Direct Fallback (Static GitHub Pages without backend)
+    if (mt.engine === "google_free") {
+      const out = [];
+      for (const t of arr) {
+        if (!t.trim()) { out.push(t); continue; }
+        const u = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(source)}&tl=${encodeURIComponent(target)}&dt=t&q=${encodeURIComponent(t)}`;
+        const r = await fetch(u, { signal });
+        if (!r.ok) throw new Error(`免费翻译通道请求受限 (${r.status})`);
+        const d = await r.json();
+        out.push(Array.isArray(d?.[0]) ? d[0].map(s => s?.[0] || "").join("") : t);
+      }
+      return out;
+    }
+
+    if (mt.engine === "baidu") {
+      if (!mt.appId || !mt.secretKey) throw new Error("请先在设置中填写百度翻译 AppID 与密钥");
+      const out = [];
+      for (const t of arr) {
+        if (!t.trim()) { out.push(t); continue; }
+        out.push(await window._baiduJsonpTranslate(t, mt.appId, mt.secretKey, source, target.startsWith("zh") ? "zh" : target));
+      }
+      return out;
+    }
+
+    throw new Error(`离线纯网页模式下暂不支持直接跨域调用「${mt.engineName}」，请切换为「免费免配置翻译」或「百度翻译」，或连接本地服务后使用有道/DeepL。`);
+  }
 }
+
+window.MT_ENGINES_CATALOG = {
+  google_free: {
+    name: "🆓 免配置免费翻译（Google 公共通道 · 零 Token 即开即用）",
+    needsAppId: false,
+    needsSecret: false,
+    hint: "完全免费、无需注册任何账号或填写密钥，不消耗任何大模型 Token，适合快速通读英文文献。"
+  },
+  baidu: {
+    name: "🐾 百度翻译开放平台（标准神经机器翻译 · 零大模型 Token）",
+    needsAppId: true,
+    appIdLabel: "百度翻译 AppID",
+    needsSecret: true,
+    secretLabel: "百度翻译密钥 (Secret Key)",
+    hint: "前往 fanyi-api.baidu.com 注册开发者即可获得每月免费字符额度，填入 AppID 与密钥后高速直译。"
+  },
+  youdao: {
+    name: "📖 有道智云翻译（学术词库友好 · 零大模型 Token）",
+    needsAppId: true,
+    appIdLabel: "有道应用 ID (AppKey)",
+    needsSecret: true,
+    secretLabel: "有道应用密钥 (AppSecret)",
+    hint: "前往 ai.youdao.com 创建文本翻译应用，填入应用 ID 与应用密钥（需连接本地/远程服务端代理签名）。"
+  },
+  deepl: {
+    name: "🔷 DeepL 机器翻译（高自然度外文直译 · 零大模型 Token）",
+    needsAppId: false,
+    needsSecret: true,
+    secretLabel: "DeepL Auth Key（Free 以 :fx 结尾）",
+    hint: "支持 DeepL API Free（每月 50 万字符免费）与 Pro 接口，句式流畅自然。"
+  }
+};
+
+// Lightweight MD5 + JSONP helper so Baidu Translate API also works in pure static GitHub Pages mode
+window._md5 = function (string) {
+  function rl(lValue, iShiftBits) { return (lValue << iShiftBits) | (lValue >>> (32 - iShiftBits)); }
+  function au(lX, lY) {
+    const lX8 = lX & 0x80000000, lY8 = lY & 0x80000000, lX4 = lX & 0x40000000, lY4 = lY & 0x40000000;
+    const lResult = (lX & 0x3fffffff) + (lY & 0x3fffffff);
+    if (lX4 & lY4) return lResult ^ 0x80000000 ^ lX8 ^ lY8;
+    if (lX4 | lY4) return (lResult & 0x40000000) ? (lResult ^ 0xc0000000 ^ lX8 ^ lY8) : (lResult ^ 0x40000000 ^ lX8 ^ lY8);
+    return lResult ^ lX8 ^ lY8;
+  }
+  function F(x, y, z) { return (x & y) | (~x & z); }
+  function G(x, y, z) { return (x & z) | (y & ~z); }
+  function H(x, y, z) { return x ^ y ^ z; }
+  function I(x, y, z) { return y ^ (x | ~z); }
+  function FF(a, b, c, d, x, s, ac) { a = au(a, au(au(F(b, c, d), x), ac)); return au(rl(a, s), b); }
+  function GG(a, b, c, d, x, s, ac) { a = au(a, au(au(G(b, c, d), x), ac)); return au(rl(a, s), b); }
+  function HH(a, b, c, d, x, s, ac) { a = au(a, au(au(H(b, c, d), x), ac)); return au(rl(a, s), b); }
+  function II(a, b, c, d, x, s, ac) { a = au(a, au(au(I(b, c, d), x), ac)); return au(rl(a, s), b); }
+  const utf8 = unescape(encodeURIComponent(string));
+  const len = utf8.length;
+  const words = [];
+  for (let i = 0; i < len; i++) words[i >> 2] |= (utf8.charCodeAt(i) & 0xff) << ((i % 4) * 8);
+  words[len >> 2] |= 0x80 << ((len % 4) * 8);
+  const nWords = (((len + 8) >>> 6) << 4) + 16;
+  words[nWords - 2] = len << 3;
+  words[nWords - 1] = len >>> 29;
+  let a = 0x67452301, b = 0xefcdab89, c = 0x98badcfe, d = 0x10325476;
+  const S = [7,12,17,22, 5,9,14,20, 4,11,16,23, 6,10,15,21];
+  const K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296));
+  for (let k = 0; k < nWords; k += 16) {
+    const AA = a, BB = b, CC = c, DD = d;
+    for (let i = 0; i < 64; i++) {
+      if (i < 16) { const r = FF(a, b, c, d, words[k + i] | 0, S[i % 4], K[i]); a = d; d = c; c = b; b = r; }
+      else if (i < 32) { const r = GG(a, b, c, d, words[k + ((5 * i + 1) % 16)] | 0, S[4 + (i % 4)], K[i]); a = d; d = c; c = b; b = r; }
+      else if (i < 48) { const r = HH(a, b, c, d, words[k + ((3 * i + 5) % 16)] | 0, S[8 + (i % 4)], K[i]); a = d; d = c; c = b; b = r; }
+      else { const r = II(a, b, c, d, words[k + ((7 * i) % 16)] | 0, S[12 + (i % 4)], K[i]); a = d; d = c; c = b; b = r; }
+    }
+    a = au(a, AA); b = au(b, BB); c = au(c, CC); d = au(d, DD);
+  }
+  return [a, b, c, d].map(v => Array.from({ length: 4 }, (_, j) => ((v >>> (j * 8)) & 0xff).toString(16).padStart(2, "0")).join("")).join("");
+};
+
+window._baiduJsonpTranslate = function (text, appId, secretKey, sl = "en", tl = "zh") {
+  return new Promise((resolve, reject) => {
+    const salt = String(Date.now());
+    const sign = window._md5(appId.trim() + text + salt + secretKey.trim());
+    const cbName = `_bd_cb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const script = document.createElement("script");
+    const timer = setTimeout(() => { cleanup(); reject(new Error("百度翻译请求超时")); }, 15000);
+    function cleanup() {
+      clearTimeout(timer);
+      delete window[cbName];
+      script.remove();
+    }
+    window[cbName] = function (data) {
+      cleanup();
+      if (data && data.error_code) reject(new Error(`百度翻译报错 (${data.error_code}): ${data.error_msg}`));
+      else resolve((data?.trans_result || []).map(x => x.dst).join("\n") || text);
+    };
+    script.onerror = () => { cleanup(); reject(new Error("百度翻译网络请求失败")); };
+    script.src = `https://fanyi-api.baidu.com/api/trans/vip/translate?q=${encodeURIComponent(text)}&from=${sl}&to=${tl}&appid=${encodeURIComponent(appId.trim())}&salt=${salt}&sign=${sign}&callback=${cbName}`;
+    document.body.appendChild(script);
+  });
+};
 
 window.scilitAI = new SciLitAIClient();

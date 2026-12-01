@@ -283,12 +283,13 @@ async function loadLibraryCatalog() {
   const deletedIds = new Set(JSON.parse(localStorage.getItem("scilit_deleted_ids__" + getActiveProfile()) || "[]"));
   state.catalog = Array.from(mergedMap.values()).filter(p => !deletedIds.has(p.id));
 
-  // Ensure collections include all paper collections
+  // Ensure collections include all paper collections (preserving user's custom order & auto-creating parent folders)
   for (const p of state.catalog) {
-    if (p.collection && !state.customCollections.includes(p.collection)) {
-      state.customCollections.push(p.collection);
+    if (p.collection) {
+      ensureCollectionPathExists(p.collection, false);
     }
   }
+  normalizeAndSaveCollections(false);
 
   renderCollectionsAndTags();
   renderLibraryTable();
@@ -307,28 +308,7 @@ function renderCollectionsAndTags() {
     li.classList.toggle("active", li.dataset.col === state.activeCollection);
   });
 
-  const ul = document.getElementById("custom-collections");
-  const datalist = document.getElementById("collection-datalist");
-  ul.innerHTML = "";
-  datalist.innerHTML = "";
-
-  for (const col of state.customCollections) {
-    const cnt = state.catalog.filter(p => p.collection === col).length;
-    const li = document.createElement("li");
-    li.className = "collection-item" + (state.activeCollection === col ? " active" : "");
-    li.dataset.col = col;
-    li.innerHTML = `<span>📁 ${escapeHtml(col)}</span><span class="count-pill">${cnt}</span>`;
-    li.addEventListener("click", () => {
-      state.activeCollection = col;
-      renderCollectionsAndTags();
-      renderLibraryTable();
-    });
-    ul.appendChild(li);
-
-    const opt = document.createElement("option");
-    opt.value = col;
-    datalist.appendChild(opt);
-  }
+  renderHierarchicalCollectionsUI();
 
   // Tag cloud
   const tagCounts = {};
@@ -358,7 +338,10 @@ function getFilteredPapers() {
   if (state.activeCollection === "__STARRED__") {
     list = list.filter(p => p.starred);
   } else if (state.activeCollection !== "__ALL__") {
-    list = list.filter(p => p.collection === state.activeCollection);
+    list = list.filter(p => {
+      const c = p.collection || "";
+      return c === state.activeCollection || c.startsWith(state.activeCollection + "/");
+    });
   }
   if (state.activeTag) {
     list = list.filter(p => (p.tags || []).includes(state.activeTag));
@@ -489,9 +472,12 @@ function renderInspector(paperId) {
   document.getElementById("insp-tags").value = (p.tags || []).join(", ");
   document.getElementById("insp-summary").textContent = p.summary_preview || "双击进入阅读视图（可自由切换中/英文，或按需触发全文逐字精译）。";
 
-  const transBtn = document.getElementById("insp-btn-translate-now");
-  if (transBtn) {
-    transBtn.classList.toggle("hidden", isPaperTranslated(p));
+  const transRow = document.getElementById("insp-translate-row");
+  if (transRow) {
+    transRow.classList.toggle("hidden", isPaperTranslated(p));
+  } else {
+    const transBtn = document.getElementById("insp-btn-translate-now");
+    if (transBtn) transBtn.classList.toggle("hidden", isPaperTranslated(p));
   }
 
   const doiLink = document.getElementById("insp-doi-link");
@@ -541,17 +527,7 @@ function bindLibraryEvents() {
   });
 
   document.getElementById("btn-add-collection").addEventListener("click", () => {
-    const name = prompt("请输入新建专题分类文件夹名称：");
-    if (name && name.trim()) {
-      const clean = name.trim();
-      if (!state.customCollections.includes(clean)) {
-        state.customCollections.push(clean);
-        localStorage.setItem(getCollectionsStorageKey(), JSON.stringify(state.customCollections));
-      }
-      state.activeCollection = clean;
-      renderCollectionsAndTags();
-      renderLibraryTable();
-    }
+    openCreateFolderModal("", null);
   });
 
   document.getElementById("btn-clear-tag").addEventListener("click", () => {
@@ -576,7 +552,10 @@ function bindLibraryEvents() {
   });
 
   document.getElementById("insp-btn-translate-now")?.addEventListener("click", () => {
-    if (state.selectedPaperId) translateExistingPaperById(state.selectedPaperId);
+    if (state.selectedPaperId) translateExistingPaperById(state.selectedPaperId, "ai");
+  });
+  document.getElementById("insp-btn-translate-mt")?.addEventListener("click", () => {
+    if (state.selectedPaperId) translateExistingPaperById(state.selectedPaperId, "mt");
   });
 
   // Refresh/enrich metadata via DOI or Title
@@ -834,7 +813,13 @@ function bindTopBarAndModals() {
       localStorage.removeItem("scilit_user_chose_external");
     }
 
-    window.scilitAI.saveSettings({ provider, model, baseUrl, apiKeys });
+    const mtEngine = document.getElementById("setting-mt-engine")?.value || "google_free";
+    const mtAppId = document.getElementById("setting-mt-appid")?.value.trim() || "";
+    const mtSecret = document.getElementById("setting-mt-secret")?.value.trim() || "";
+    const mtCredentials = { ...(window.scilitAI.settings.mtCredentials || {}) };
+    mtCredentials[mtEngine] = { appId: mtAppId, secretKey: mtSecret };
+
+    window.scilitAI.saveSettings({ provider, model, baseUrl, apiKeys, mtEngine, mtCredentials });
     updateAIBadgeUI();
     document.getElementById("modal-settings").classList.add("hidden");
   });
@@ -885,6 +870,7 @@ function populateSettingsModal() {
   sel.value = sel.querySelector(`option[value="${active.provider}"]`) ? active.provider : "deepseek";
   updateSettingsFieldsForProvider(sel.value);
   document.getElementById("setting-test-result").textContent = "";
+  populateMTSettingsSection();
 }
 
 function updateSettingsFieldsForProvider(provider) {
@@ -1007,8 +993,9 @@ function bindUploadAndDragDrop() {
     }
   });
 
-  document.getElementById("btn-ingest-only")?.addEventListener("click", () => ingestStagedFiles(false));
-  document.getElementById("btn-start-translation").addEventListener("click", () => ingestStagedFiles(true));
+  document.getElementById("btn-ingest-only")?.addEventListener("click", () => ingestStagedFiles("none"));
+  document.getElementById("btn-start-mt-translation")?.addEventListener("click", () => ingestStagedFiles("mt"));
+  document.getElementById("btn-start-translation").addEventListener("click", () => ingestStagedFiles("ai"));
   document.getElementById("btn-cancel-translation").addEventListener("click", () => {
     if (state.abortCtrl) state.abortCtrl.abort();
   });
@@ -1079,6 +1066,9 @@ function renderStagedFilesUI() {
   });
 
   document.getElementById("btn-ingest-only").disabled = !state.stagedMainPdf;
+  if (document.getElementById("btn-start-mt-translation")) {
+    document.getElementById("btn-start-mt-translation").disabled = !state.stagedMainPdf;
+  }
   document.getElementById("btn-start-translation").disabled = !state.stagedMainPdf;
 }
 
@@ -1158,10 +1148,7 @@ async function handleDoiOrTitleSearch() {
         const colVal = document.getElementById("doi-collection-input").value.trim() || "组会待汇报";
         const extraTags = document.getElementById("doi-tags-input").value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
         const mergedTags = Array.from(new Set([...(item.tags || []), ...extraTags]));
-        if (!state.customCollections.includes(colVal)) {
-          state.customCollections.push(colVal);
-          localStorage.setItem(getCollectionsStorageKey(), JSON.stringify(state.customCollections));
-        }
+        ensureCollectionPathExists(normalizeColPath(colVal), true);
 
         const slug = (item.doi || item.title_en || "paper").replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase().slice(0, 32);
         const pid = `${slug}-${Date.now().toString(36).slice(-4)}`;
@@ -1213,10 +1200,12 @@ async function handleDoiOrTitleSearch() {
 }
 
 /* ====================== Step A: Ingest PDF Only (or Ingest + Translate) ====================== */
-async function ingestStagedFiles(translateImmediately = false) {
+async function ingestStagedFiles(translateMode = "none") {
   if (!state.stagedMainPdf) return;
-  if (translateImmediately && !window.scilitAI.isConfigured()) {
-    alert("请先在「⚙️ AI 设置」中选择可用的 AI 引擎并配置 API Key。");
+  if (translateMode === true) translateMode = "ai";
+  if (translateMode === false) translateMode = "none";
+  if (translateMode === "ai" && !window.scilitAI.isConfigured()) {
+    alert("请先在「⚙️ AI 设置」中选择可用的 AI 引擎并配置 API Key，或点击旁边的「🌐 入库并用非AI翻译（零Token）」。");
     document.getElementById("btn-open-settings").click();
     return;
   }
@@ -1290,14 +1279,11 @@ async function ingestStagedFiles(translateImmediately = false) {
 
     const htmlEn = window.buildEnglishOriginalHtml(parsed);
     const plainEn = htmlEn.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-    const colVal = document.getElementById("upload-collection-input").value.trim() || "组会待汇报";
+    const colVal = normalizeColPath(document.getElementById("upload-collection-input").value) || "组会待汇报";
     const userTags = document.getElementById("upload-tags-input").value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
     const mergedTags = Array.from(new Set([...(parsed.metadata.auto_tags || []), ...userTags]));
     if (parsed.metadata.journal && !mergedTags.includes(parsed.metadata.journal)) mergedTags.unshift(parsed.metadata.journal);
-    if (!state.customCollections.includes(colVal)) {
-      state.customCollections.push(colVal);
-      localStorage.setItem(getCollectionsStorageKey(), JSON.stringify(state.customCollections));
-    }
+    ensureCollectionPathExists(colVal, true);
 
     const paperRecord = {
       id: paperId,
@@ -1337,8 +1323,10 @@ async function ingestStagedFiles(translateImmediately = false) {
     await loadLibraryCatalog();
     selectPaperRow(paperId);
 
-    if (translateImmediately) {
+    if (translateMode === "ai") {
       await executeTranslationForRecord(paperRecord, { setProg, logBox, signal });
+    } else if (translateMode === "mt") {
+      await executeNonAITranslationForRecord(paperRecord, { setProg, logBox, signal });
     } else {
       setProg(100, "✅ 已入库！（未进行翻译，可随时阅读英文或按需点击翻译）", "✓ 入库完成！");
       document.getElementById("modal-upload").classList.add("hidden");
@@ -1353,9 +1341,9 @@ async function ingestStagedFiles(translateImmediately = false) {
 }
 
 /* ====================== Step B: On-Demand Full Translation Anytime ====================== */
-async function translateExistingPaperById(paperId) {
-  if (!window.scilitAI.isConfigured()) {
-    alert("请先在右上角「⚙️ AI 设置」中选择可用的 AI 引擎并配置 API Key（或在本机开启 Antigravity 直连）。");
+async function translateExistingPaperById(paperId, translateMode = "ai") {
+  if (translateMode === "ai" && !window.scilitAI.isConfigured()) {
+    alert("请先在右上角「⚙️ AI 设置」中选择可用的 AI 引擎并配置 API Key（或使用旁边的「🌐 非AI翻译（零Token）」）。");
     document.getElementById("btn-open-settings").click();
     return;
   }
@@ -1391,7 +1379,11 @@ async function translateExistingPaperById(paperId) {
 
   state.abortCtrl = new AbortController();
   try {
-    await executeTranslationForRecord(paper, { setProg, logBox, signal: state.abortCtrl.signal });
+    if (translateMode === "mt") {
+      await executeNonAITranslationForRecord(paper, { setProg, logBox, signal: state.abortCtrl.signal });
+    } else {
+      await executeTranslationForRecord(paper, { setProg, logBox, signal: state.abortCtrl.signal });
+    }
   } catch (err) {
     if (err.name === "AbortError") {
       setProg(0, "已中止翻译任务", "\n⚠ 用户中止了全文翻译（英文原文仍完好保留）。");
@@ -1659,9 +1651,9 @@ function updateReaderLanguageUI() {
   });
   const translated = isPaperTranslated(state.currentPaper);
   const topTransBtn = document.getElementById("btn-reader-translate-now");
-  if (topTransBtn) {
-    topTransBtn.classList.toggle("hidden", translated);
-  }
+  if (topTransBtn) topTransBtn.classList.toggle("hidden", translated);
+  const topMtBtn = document.getElementById("btn-reader-translate-mt");
+  if (topMtBtn) topMtBtn.classList.toggle("hidden", translated);
 }
 
 function renderReaderArticle() {
@@ -1823,10 +1815,16 @@ function bindReaderAndAnnotations() {
     btn.addEventListener("click", () => setReaderLanguage(btn.dataset.lang));
   });
   document.getElementById("btn-reader-translate-now")?.addEventListener("click", () => {
-    if (state.currentPaper) translateExistingPaperById(state.currentPaper.id);
+    if (state.currentPaper) translateExistingPaperById(state.currentPaper.id, "ai");
+  });
+  document.getElementById("btn-reader-translate-mt")?.addEventListener("click", () => {
+    if (state.currentPaper) translateExistingPaperById(state.currentPaper.id, "mt");
   });
   document.getElementById("btn-blank-confirm-translate")?.addEventListener("click", () => {
-    if (state.currentPaper) translateExistingPaperById(state.currentPaper.id);
+    if (state.currentPaper) translateExistingPaperById(state.currentPaper.id, "ai");
+  });
+  document.getElementById("btn-blank-confirm-mt")?.addEventListener("click", () => {
+    if (state.currentPaper) translateExistingPaperById(state.currentPaper.id, "mt");
   });
 
   // Pin mode toggle button
@@ -3014,4 +3012,673 @@ function bindBilingualRightClick() {
       pop.classList.add("hidden");
     }
   });
+}
+
+
+/* ====================== Hierarchical, Deletable & Draggable Collections ====================== */
+const _collapsedCols = new Set();
+let _folderCreateTargetInputId = null;
+let _draggingColPath = null;
+
+function normalizeColPath(raw) {
+  return String(raw || "")
+    .split("/")
+    .map(s => s.trim())
+    .filter(Boolean)
+    .join("/");
+}
+
+function getColParent(path) {
+  const idx = path.lastIndexOf("/");
+  return idx > 0 ? path.slice(0, idx) : "";
+}
+
+function getColLeaf(path) {
+  const idx = path.lastIndexOf("/");
+  return idx >= 0 ? path.slice(idx + 1) : path;
+}
+
+function getColDepth(path) {
+  return path ? path.split("/").length - 1 : 0;
+}
+
+function normalizeAndSaveCollections(persist = true) {
+  // Expand any missing ancestor paths while keeping user's custom ordering!
+  const result = [];
+  const seen = new Set();
+  for (const raw of state.customCollections) {
+    const clean = normalizeColPath(raw);
+    if (!clean) continue;
+    const parts = clean.split("/");
+    let cur = "";
+    for (const part of parts) {
+      cur = cur ? `${cur}/${part}` : part;
+      if (!seen.has(cur)) {
+        seen.add(cur);
+        result.push(cur);
+      }
+    }
+  }
+  // Group children contiguously under their parent while preserving sibling relative order!
+  const childrenMap = new Map();
+  for (const p of result) {
+    const par = getColParent(p);
+    if (!childrenMap.has(par)) childrenMap.set(par, []);
+    childrenMap.get(par).push(p);
+  }
+  const ordered = [];
+  function walk(par) {
+    for (const child of (childrenMap.get(par) || [])) {
+      ordered.push(child);
+      walk(child);
+    }
+  }
+  walk("");
+  state.customCollections = ordered;
+  if (persist) {
+    localStorage.setItem(getCollectionsStorageKey(), JSON.stringify(state.customCollections));
+  }
+}
+
+function ensureCollectionPathExists(rawPath, persist = true) {
+  const clean = normalizeColPath(rawPath);
+  if (!clean) return "";
+  if (!state.customCollections.includes(clean)) {
+    state.customCollections.push(clean);
+  }
+  normalizeAndSaveCollections(persist);
+  return clean;
+}
+
+function isColHiddenByCollapsedAncestor(path) {
+  let par = getColParent(path);
+  while (par) {
+    if (_collapsedCols.has(par)) return true;
+    par = getColParent(par);
+  }
+  return false;
+}
+
+async function renameOrMoveCollectionPrefix(oldPrefix, newPrefix) {
+  if (!oldPrefix || !newPrefix || oldPrefix === newPrefix) return;
+  state.customCollections = state.customCollections.map(c => {
+    if (c === oldPrefix) return newPrefix;
+    if (c.startsWith(oldPrefix + "/")) return newPrefix + c.slice(oldPrefix.length);
+    return c;
+  });
+  normalizeAndSaveCollections(true);
+
+  if (state.activeCollection === oldPrefix) state.activeCollection = newPrefix;
+  else if (state.activeCollection.startsWith(oldPrefix + "/")) {
+    state.activeCollection = newPrefix + state.activeCollection.slice(oldPrefix.length);
+  }
+
+  for (const p of state.catalog) {
+    const c = p.collection || "";
+    if (c === oldPrefix || c.startsWith(oldPrefix + "/")) {
+      const updated = c === oldPrefix ? newPrefix : newPrefix + c.slice(oldPrefix.length);
+      p.collection = updated;
+      await persistMetaUpdate(p.id, { collection: updated });
+    }
+  }
+}
+
+async function handleCollectionDrop(srcPath, dstPath, zone) {
+  if (!srcPath || !dstPath || srcPath === dstPath) return;
+  if (dstPath.startsWith(srcPath + "/")) return; // Prevent dropping parent into its own child
+
+  const srcLeaf = getColLeaf(srcPath);
+  const newParent = zone === "inside" ? dstPath : getColParent(dstPath);
+  const newSrcPath = newParent ? `${newParent}/${srcLeaf}` : srcLeaf;
+
+  // Extract moving subtree (with updated paths if parent changed)
+  const movingSubtree = [];
+  const remaining = [];
+  for (const c of state.customCollections) {
+    if (c === srcPath) {
+      movingSubtree.push(newSrcPath);
+    } else if (c.startsWith(srcPath + "/")) {
+      movingSubtree.push(newSrcPath + c.slice(srcPath.length));
+    } else {
+      remaining.push(c);
+    }
+  }
+
+  // Deduplicate if target path already existed
+  const movingSet = new Set(movingSubtree);
+  const cleanRemaining = remaining.filter(c => !movingSet.has(c));
+
+  let insertIdx = cleanRemaining.length;
+  if (zone === "before") {
+    const idx = cleanRemaining.indexOf(dstPath);
+    insertIdx = idx >= 0 ? idx : cleanRemaining.length;
+  } else {
+    // "after" or "inside" -> insert right after dstPath's entire subtree
+    let lastDescIdx = cleanRemaining.indexOf(dstPath);
+    if (lastDescIdx >= 0) {
+      while (
+        lastDescIdx + 1 < cleanRemaining.length &&
+        cleanRemaining[lastDescIdx + 1].startsWith(dstPath + "/")
+      ) {
+        lastDescIdx++;
+      }
+      insertIdx = lastDescIdx + 1;
+    }
+  }
+
+  cleanRemaining.splice(insertIdx, 0, ...movingSubtree);
+  state.customCollections = cleanRemaining;
+  normalizeAndSaveCollections(true);
+
+  if (newSrcPath !== srcPath) {
+    for (const p of state.catalog) {
+      const c = p.collection || "";
+      if (c === srcPath || c.startsWith(srcPath + "/")) {
+        const updated = c === srcPath ? newSrcPath : newSrcPath + c.slice(srcPath.length);
+        p.collection = updated;
+        await persistMetaUpdate(p.id, { collection: updated });
+      }
+    }
+    if (state.activeCollection === srcPath) state.activeCollection = newSrcPath;
+    else if (state.activeCollection.startsWith(srcPath + "/")) {
+      state.activeCollection = newSrcPath + state.activeCollection.slice(srcPath.length);
+    }
+  }
+
+  if (zone === "inside") _collapsedCols.delete(dstPath);
+  renderCollectionsAndTags();
+  renderLibraryTable();
+  if (state.selectedPaperId) renderInspector(state.selectedPaperId);
+}
+
+async function deleteCollectionSubtree(colPath) {
+  const affectedPapers = state.catalog.filter(p => {
+    const c = p.collection || "";
+    return c === colPath || c.startsWith(colPath + "/");
+  });
+  const fallbackCol = getColParent(colPath);
+  const fallbackLabel = fallbackCol ? `上级目录「${fallbackCol}」` : "未分类";
+  const msg = affectedPapers.length > 0
+    ? `确定要删除文件夹「${colPath}」（及其子文件夹）吗？\n\n注：其中的 ${affectedPapers.length} 篇文献不会被删除，将自动移入${fallbackLabel}。`
+    : `确定要删除空文件夹「${colPath}」（及其子文件夹）吗？`;
+  if (!confirm(msg)) return;
+
+  for (const p of affectedPapers) {
+    p.collection = fallbackCol;
+    await persistMetaUpdate(p.id, { collection: fallbackCol });
+  }
+
+  state.customCollections = state.customCollections.filter(
+    c => c !== colPath && !c.startsWith(colPath + "/")
+  );
+  normalizeAndSaveCollections(true);
+
+  if (state.activeCollection === colPath || state.activeCollection.startsWith(colPath + "/")) {
+    state.activeCollection = fallbackCol || "__ALL__";
+  }
+
+  renderCollectionsAndTags();
+  renderLibraryTable();
+  if (state.selectedPaperId) renderInspector(state.selectedPaperId);
+}
+
+function renderHierarchicalCollectionsUI() {
+  normalizeAndSaveCollections(false);
+  const ul = document.getElementById("custom-collections");
+  const datalist = document.getElementById("collection-datalist");
+  if (!ul || !datalist) return;
+  ul.innerHTML = "";
+  datalist.innerHTML = "";
+
+  const allCols = state.customCollections;
+  for (const col of allCols) {
+    const opt = document.createElement("option");
+    opt.value = col;
+    datalist.appendChild(opt);
+  }
+
+  for (const col of allCols) {
+    if (isColHiddenByCollapsedAncestor(col)) continue;
+
+    const depth = getColDepth(col);
+    const leaf = getColLeaf(col);
+    const hasChildren = allCols.some(x => x.startsWith(col + "/"));
+    const isCollapsed = _collapsedCols.has(col);
+    const cnt = state.catalog.filter(p => {
+      const c = p.collection || "";
+      return c === col || c.startsWith(col + "/");
+    }).length;
+
+    const li = document.createElement("li");
+    li.className = "collection-item col-tree-node" + (state.activeCollection === col ? " active" : "");
+    li.dataset.col = col;
+    li.draggable = true;
+    li.style.paddingLeft = `${10 + depth * 15}px`;
+
+    li.innerHTML = `
+      <div class="col-node-left" title="${escapeHtml(col)}（可上下拖动排序，或拖到其他文件夹中央实现嵌套）">
+        <span class="col-drag-grip" title="拖动调整顺序或嵌套">⋮⋮</span>
+        <span class="col-toggle-arrow">${hasChildren ? (isCollapsed ? "▸" : "▾") : ""}</span>
+        <span>${hasChildren && !isCollapsed ? "📂" : "📁"}</span>
+        <span class="col-node-name">${escapeHtml(leaf)}</span>
+      </div>
+      <div class="col-node-right">
+        <span class="col-hover-actions">
+          <button type="button" class="col-act-btn" data-act="sub" title="新建子文件夹">＋</button>
+          <button type="button" class="col-act-btn" data-act="ren" title="重命名文件夹">✏️</button>
+          <button type="button" class="col-act-btn col-act-del" data-act="del" title="删除文件夹（保留文献）">🗑️</button>
+        </span>
+        <span class="count-pill">${cnt}</span>
+      </div>
+    `;
+
+    // Expand / collapse arrow
+    li.querySelector(".col-toggle-arrow").addEventListener("click", e => {
+      if (!hasChildren) return;
+      e.stopPropagation();
+      if (_collapsedCols.has(col)) _collapsedCols.delete(col);
+      else _collapsedCols.add(col);
+      renderCollectionsAndTags();
+    });
+
+    // Subfolder / Rename / Delete buttons
+    li.querySelector('[data-act="sub"]').addEventListener("click", e => {
+      e.stopPropagation();
+      openCreateFolderModal(col, null);
+    });
+    li.querySelector('[data-act="ren"]').addEventListener("click", async e => {
+      e.stopPropagation();
+      const nextLeaf = prompt(`重命名文件夹「${leaf}」：`, leaf);
+      if (!nextLeaf || !nextLeaf.trim()) return;
+      const cleanLeaf = nextLeaf.trim().replace(/\//g, "-");
+      const par = getColParent(col);
+      const nextFull = par ? `${par}/${cleanLeaf}` : cleanLeaf;
+      await renameOrMoveCollectionPrefix(col, nextFull);
+      renderCollectionsAndTags();
+      renderLibraryTable();
+      if (state.selectedPaperId) renderInspector(state.selectedPaperId);
+    });
+    li.querySelector('[data-act="del"]').addEventListener("click", e => {
+      e.stopPropagation();
+      deleteCollectionSubtree(col);
+    });
+
+    // Select collection filter
+    li.addEventListener("click", () => {
+      state.activeCollection = col;
+      renderCollectionsAndTags();
+      renderLibraryTable();
+    });
+
+    // Drag & Drop Reorder + Nesting
+    li.addEventListener("dragstart", e => {
+      _draggingColPath = col;
+      li.classList.add("col-dragging");
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/scilit-col", col);
+    });
+    li.addEventListener("dragend", () => {
+      _draggingColPath = null;
+      li.classList.remove("col-dragging");
+      ul.querySelectorAll(".collection-item").forEach(el => {
+        el.classList.remove("col-drop-before", "col-drop-after", "col-drop-inside");
+      });
+    });
+    li.addEventListener("dragover", e => {
+      if (!_draggingColPath || _draggingColPath === col || col.startsWith(_draggingColPath + "/")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      const rect = li.getBoundingClientRect();
+      const ratio = (e.clientY - rect.top) / Math.max(1, rect.height);
+      li.classList.remove("col-drop-before", "col-drop-after", "col-drop-inside");
+      if (ratio < 0.28) li.classList.add("col-drop-before");
+      else if (ratio > 0.72) li.classList.add("col-drop-after");
+      else li.classList.add("col-drop-inside");
+    });
+    li.addEventListener("dragleave", () => {
+      li.classList.remove("col-drop-before", "col-drop-after", "col-drop-inside");
+    });
+    li.addEventListener("drop", async e => {
+      if (!_draggingColPath || _draggingColPath === col) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = li.getBoundingClientRect();
+      const ratio = (e.clientY - rect.top) / Math.max(1, rect.height);
+      const zone = ratio < 0.28 ? "before" : (ratio > 0.72 ? "after" : "inside");
+      li.classList.remove("col-drop-before", "col-drop-after", "col-drop-inside");
+      const src = _draggingColPath;
+      _draggingColPath = null;
+      await handleCollectionDrop(src, col, zone);
+    });
+
+    ul.appendChild(li);
+  }
+}
+
+function openCreateFolderModal(defaultParent = "", targetInputId = null) {
+  _folderCreateTargetInputId = targetInputId;
+  const modal = document.getElementById("modal-folder-create");
+  const parentSel = document.getElementById("folder-parent-select");
+  const nameInput = document.getElementById("folder-new-name-input");
+  if (!modal || !parentSel || !nameInput) return;
+
+  normalizeAndSaveCollections(false);
+  parentSel.innerHTML = "";
+  const rootOpt = document.createElement("option");
+  rootOpt.value = "";
+  rootOpt.textContent = "🏠 顶层根目录（不嵌套）";
+  parentSel.appendChild(rootOpt);
+
+  for (const col of state.customCollections) {
+    const opt = document.createElement("option");
+    opt.value = col;
+    opt.textContent = `${"　".repeat(getColDepth(col))}📁 ${col}`;
+    parentSel.appendChild(opt);
+  }
+
+  parentSel.value = state.customCollections.includes(defaultParent) ? defaultParent : "";
+  nameInput.value = "";
+  modal.classList.remove("hidden");
+  setTimeout(() => nameInput.focus(), 30);
+}
+
+// Bind quick-create folder buttons across Upload, DOI, Inspector & Folder Create Modal
+document.addEventListener("DOMContentLoaded", () => {
+  document.querySelectorAll(".btn-quick-new-folder").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.dataset.targetInput;
+      const curVal = normalizeColPath(document.getElementById(targetId)?.value || "");
+      openCreateFolderModal(state.customCollections.includes(curVal) ? curVal : "", targetId);
+    });
+  });
+
+  const confirmCreate = () => {
+    const par = document.getElementById("folder-parent-select")?.value || "";
+    const rawName = (document.getElementById("folder-new-name-input")?.value || "").trim().replace(/^\/+|\/+$/g, "");
+    if (!rawName) {
+      alert("请输入新文件夹名称");
+      return;
+    }
+    const fullPath = ensureCollectionPathExists(par ? `${par}/${rawName}` : rawName, true);
+    if (par) _collapsedCols.delete(par);
+    state.activeCollection = fullPath;
+    renderCollectionsAndTags();
+    renderLibraryTable();
+
+    if (_folderCreateTargetInputId) {
+      const inp = document.getElementById(_folderCreateTargetInputId);
+      if (inp) inp.value = fullPath;
+    }
+    document.getElementById("modal-folder-create")?.classList.add("hidden");
+  };
+
+  document.getElementById("btn-confirm-create-folder")?.addEventListener("click", confirmCreate);
+  document.getElementById("folder-new-name-input")?.addEventListener("keydown", e => {
+    if (e.key === "Enter") confirmCreate();
+  });
+
+  // Wire Non-AI MT settings UI & Popover 0-Token button
+  const mtSel = document.getElementById("setting-mt-engine");
+  if (mtSel) {
+    mtSel.addEventListener("change", () => updateMTSettingsFields(mtSel.value));
+  }
+  document.getElementById("btn-test-mt")?.addEventListener("click", async () => {
+    const resEl = document.getElementById("setting-mt-test-result");
+    const mtEngine = document.getElementById("setting-mt-engine").value;
+    const mtAppId = document.getElementById("setting-mt-appid").value.trim();
+    const mtSecret = document.getElementById("setting-mt-secret").value.trim();
+    const mtCredentials = { ...(window.scilitAI.settings.mtCredentials || {}) };
+    mtCredentials[mtEngine] = { appId: mtAppId, secretKey: mtSecret };
+    window.scilitAI.saveSettings({ mtEngine, mtCredentials });
+
+    resEl.style.color = "var(--text-muted)";
+    resEl.textContent = "⏳ 正在测试非 AI 翻译...";
+    try {
+      const [out] = await window.scilitAI.translateNonAI(["Skin fibroblasts maintain positional stability in vivo."]);
+      resEl.style.color = "#10b981";
+      resEl.textContent = `✅ 成功：${out}`;
+    } catch (err) {
+      resEl.style.color = "#dc2626";
+      resEl.textContent = `❌ 失败：${err.message}`;
+    }
+  });
+
+  document.getElementById("bp-btn-mt-align")?.addEventListener("click", async () => {
+    if (!_activeBilingualCtx) return;
+    const dstEl = document.getElementById("bp-dst-text");
+    const badgeEl = document.getElementById("bp-match-badge");
+    const btn = document.getElementById("bp-btn-mt-align");
+    btn.disabled = true;
+    badgeEl.textContent = "⏳ 零 Token 机器直译中...";
+    try {
+      const isZhSrc = _activeBilingualCtx.srcLang === "zh";
+      const [out] = await window.scilitAI.translateNonAI([_activeBilingualCtx.quote], {
+        source: isZhSrc ? "zh-CN" : "en",
+        target: isZhSrc ? "en" : "zh-CN",
+      });
+      dstEl.textContent = out;
+      badgeEl.textContent = `🌐 ${window.scilitAI.getActiveMTConfig().engineName.split("（")[0]}`;
+    } catch (err) {
+      dstEl.textContent = `❌ 非 AI 翻译失败：${err.message}`;
+      badgeEl.textContent = "翻译失败";
+    } finally {
+      btn.disabled = false;
+    }
+  });
+});
+
+/* ====================== Non-AI Machine Translation Settings & Full Pipeline ====================== */
+function populateMTSettingsSection() {
+  const mtSel = document.getElementById("setting-mt-engine");
+  if (!mtSel || !window.MT_ENGINES_CATALOG) return;
+  mtSel.innerHTML = "";
+  for (const [k, info] of Object.entries(window.MT_ENGINES_CATALOG)) {
+    const opt = document.createElement("option");
+    opt.value = k;
+    opt.textContent = info.name;
+    mtSel.appendChild(opt);
+  }
+  const cur = window.scilitAI.settings.mtEngine || "google_free";
+  mtSel.value = window.MT_ENGINES_CATALOG[cur] ? cur : "google_free";
+  updateMTSettingsFields(mtSel.value);
+  const testEl = document.getElementById("setting-mt-test-result");
+  if (testEl) testEl.textContent = "";
+}
+
+function updateMTSettingsFields(engine) {
+  const cat = (window.MT_ENGINES_CATALOG && window.MT_ENGINES_CATALOG[engine]) || {};
+  const hint = document.getElementById("setting-mt-hint");
+  if (hint) hint.textContent = cat.hint || "";
+
+  const credsBox = document.getElementById("setting-mt-creds-box");
+  const appIdWrap = document.getElementById("setting-mt-appid-wrap");
+  const secretWrap = document.getElementById("setting-mt-secret-wrap");
+  if (!credsBox) return;
+
+  const needsAny = !!(cat.needsAppId || cat.needsSecret);
+  credsBox.classList.toggle("hidden", !needsAny);
+  if (appIdWrap) {
+    appIdWrap.classList.toggle("hidden", !cat.needsAppId);
+    if (cat.appIdLabel) document.getElementById("setting-mt-appid-label").textContent = cat.appIdLabel;
+  }
+  if (secretWrap) {
+    secretWrap.classList.toggle("hidden", !cat.needsSecret);
+    if (cat.secretLabel) document.getElementById("setting-mt-secret-label").textContent = cat.secretLabel;
+  }
+
+  const savedCreds = (window.scilitAI.settings.mtCredentials && window.scilitAI.settings.mtCredentials[engine]) || {};
+  document.getElementById("setting-mt-appid").value = savedCreds.appId || "";
+  document.getElementById("setting-mt-secret").value = savedCreds.secretKey || "";
+}
+
+function _splitTextIntoSafeMTBlocks(chunkText, maxLen = 1500) {
+  const rawParas = String(chunkText || "").split(/\n{2,}/);
+  const blocks = [];
+  for (const p of rawParas) {
+    const trimmed = p.trim();
+    if (!trimmed) continue;
+    const headingMatch = trimmed.match(/^(#{1,4}\s+)(.*)$/);
+    if (headingMatch) {
+      blocks.push({ prefix: headingMatch[1], text: headingMatch[2] });
+      continue;
+    }
+    if (trimmed.length <= maxLen) {
+      blocks.push({ prefix: "", text: trimmed });
+    } else {
+      // Split very long paragraphs on sentence boundaries
+      const sents = trimmed.match(/[^.!?]+[.!?]+|\S+/g) || [trimmed];
+      let buf = "";
+      for (const s of sents) {
+        if ((buf + " " + s).length > maxLen && buf) {
+          blocks.push({ prefix: "", text: buf.trim() });
+          buf = s;
+        } else {
+          buf = buf ? `${buf} ${s}` : s;
+        }
+      }
+      if (buf.trim()) blocks.push({ prefix: "", text: buf.trim() });
+    }
+  }
+  return blocks;
+}
+
+async function executeNonAITranslationForRecord(paperRecord, { setProg, logBox, signal }) {
+  const mtInfo = window.scilitAI.getActiveMTConfig();
+  const chunks = paperRecord.raw_chunks || [];
+  const mainFigs = paperRecord.raw_main_figures || [];
+  const suppFigs = paperRecord.raw_supp_figures || [];
+  const suppMovies = paperRecord.supp_movies || [];
+
+  setProg(8, `第一步：正在通过「${mtInfo.engineName.split("（")[0]}」零 Token 翻译标题与主图图注...`, `▶ 启动非 AI 机器翻译（不消耗大模型 Token）: ${paperRecord.title_en}`);
+  const [titleZhRaw] = await window.scilitAI.translateNonAI([paperRecord.title_en], { signal });
+  const titleZh = (titleZhRaw || paperRecord.title_en).trim();
+  setProg(14, null, `✓ 中文标题: ${titleZh}`);
+
+  if (mainFigs.length > 0) {
+    for (let idx = 0; idx < mainFigs.length; idx++) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const mf = mainFigs[idx];
+      const capBlocks = _splitTextIntoSafeMTBlocks(mf.caption_en || "", 1400);
+      if (capBlocks.length > 0) {
+        const transArr = await window.scilitAI.translateNonAI(capBlocks.map(b => b.text), { signal });
+        mf.caption_zh = transArr.join("\n\n");
+      } else {
+        mf.caption_zh = mf.caption_en;
+      }
+      setProg(14 + ((idx + 1) / mainFigs.length) * 14, null, `✓ 已完成图注翻译: ${mf.label || mf.id}`);
+    }
+  }
+
+  const placedFigIds = new Set();
+  const htmlSections = [];
+  paperRecord.bilingual_pairs = [];
+
+  htmlSections.push(`
+    <header id="sec-paper-header" class="paper-top-header">
+      <div class="journal-pill" style="margin-bottom:10px;">
+        ${escapeHtml([paperRecord.journal, paperRecord.year, paperRecord.doi ? `DOI: ${paperRecord.doi}` : ""].filter(Boolean).join(" · ") || "Academic Article")}
+      </div>
+      <h1>${escapeHtml(titleZh)}</h1>
+      <p style="color:var(--text-muted);font-style:italic;margin-bottom:12px;">${escapeHtml(paperRecord.title_en)}</p>
+      ${paperRecord.authors ? `<p style="font-size:0.9rem;"><strong>作者：</strong>${escapeHtml(paperRecord.authors)}</p>` : ""}
+      ${paperRecord.graphical_abstract?.image ? `
+        <figure id="fig-ga" class="paper-figure">
+          <img src="${paperRecord.graphical_abstract.image}" alt="Graphical Abstract" />
+          <figcaption><strong>Graphical Abstract（图文摘要）</strong></figcaption>
+        </figure>` : ""}
+    </header>
+  `);
+
+  for (let i = 0; i < chunks.length; i++) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const ck = chunks[i];
+    const basePct = 28 + (i / Math.max(1, chunks.length)) * 66;
+    setProg(basePct, `第二步：非 AI 翻译正文第 ${i + 1} / ${chunks.length} 节（${ck.section_heading}）...`, `\n--- [第 ${i + 1}/${chunks.length} 节] ${ck.section_heading} ---`);
+
+    const blocks = _splitTextIntoSafeMTBlocks(ck.text, 1400);
+    const transParts = [];
+    // Translate in small batches of 4 paragraphs for fast visual feedback
+    for (let b = 0; b < blocks.length; b += 4) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const slice = blocks.slice(b, b + 4);
+      const res = await window.scilitAI.translateNonAI(slice.map(x => x.text), { signal });
+      slice.forEach((item, k) => {
+        transParts.push(`${item.prefix}${res[k] || item.text}`);
+      });
+    }
+    const chunkZh = transParts.join("\n\n");
+    logBox.textContent += `✓ 已完成第 ${i + 1} 节翻译（${chunkZh.length} 字 · 0 Token）\n`;
+    logBox.scrollTop = logBox.scrollHeight;
+
+    paperRecord.bilingual_pairs[i] = { idx: i, en: ck.text || "", zh: chunkZh };
+
+    let chunkHtml = `<section id="trans-chunk-${i}" class="translated-section">${renderMarkdownWithFigRefs(chunkZh)}`;
+    for (const mf of mainFigs) {
+      if (placedFigIds.has(mf.id)) continue;
+      const figRe = new RegExp(`\\b(?:Figure|Fig\\.?|Figures|Figs\\.?)\\s*${mf.num}[A-Za-z]?\\b`, "i");
+      if (figRe.test(ck.text) || figRe.test(chunkZh)) {
+        placedFigIds.add(mf.id);
+        chunkHtml += renderMainFigureHtml(mf);
+      }
+    }
+    chunkHtml += `</section>`;
+    htmlSections.push(chunkHtml);
+  }
+
+  const remainingMain = mainFigs.filter(mf => !placedFigIds.has(mf.id));
+  if (remainingMain.length > 0) {
+    htmlSections.push(`<section id="sec-remaining-figs"><h2>主图汇总（Main Figures）</h2>${remainingMain.map(renderMainFigureHtml).join("\n")}</section>`);
+  }
+
+  if (suppFigs.length > 0 || suppMovies.length > 0) {
+    let suppHtml = `<section id="sec-supp-materials">
+      <h2>Supplementary Figures &amp; Movies（补充图表与视频 · 保留原版英文图注）</h2>`;
+    for (const sf of suppFigs) {
+      suppHtml += `
+        <figure id="${escapeHtml(sf.id)}" class="paper-figure">
+          ${sf.image ? `<img src="${sf.image}" alt="${escapeHtml(sf.label)}" />` : ""}
+          <figcaption>
+            <span class="supp-verbatim-tag">Original Caption Preserved</span><br/>
+            ${escapeHtml(sf.caption_en).replace(/\n/g, "<br/>")}
+          </figcaption>
+        </figure>`;
+    }
+    for (const mv of suppMovies) {
+      suppHtml += `
+        <div id="${escapeHtml(mv.id)}" class="movie-card">
+          <span class="supp-verbatim-tag">Supplementary Multimedia · Original Caption</span>
+          <h4>🎬 ${escapeHtml(mv.label)}</h4>
+          ${mv.file
+            ? `<video controls preload="metadata" src="${mv.file}"></video>`
+            : (paperRecord.doi
+                ? `<p style="font-size:0.84rem;"><a href="https://doi.org/${encodeURIComponent(paperRecord.doi)}" target="_blank" rel="noopener">🔗 前往期刊官网查看原版在线视频 (${escapeHtml(mv.label)}) ↗</a></p>`
+                : "")}
+          <p style="font-size:0.86rem;margin:6px 0 0;">${escapeHtml(mv.caption_en)}</p>
+        </div>`;
+    }
+    suppHtml += `</section>`;
+    htmlSections.push(suppHtml);
+  }
+
+  htmlSections.push(`
+    <section id="sec-mt-notice" class="paper-section" style="background:var(--bg-subtle,#f8fafc);padding:16px 20px;border-radius:10px;border:1px solid var(--border,#e2e8f0);margin-top:26px;font-size:0.9rem;">
+      <strong>🌐 非 AI 零 Token 机器翻译说明：</strong>本文由「${escapeHtml(mtInfo.engineName)}」快速直译生成，未消耗任何大模型 Token；您在阅读时可随时<strong>选中任意句子右击对照英文原文</strong>，或使用右侧 AI 伴读栏按需针对重点段落提问。
+    </section>
+  `);
+
+  const renderedHtmlZh = htmlSections.join("\n\n");
+  const plainForAI = renderedHtmlZh.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+  paperRecord.title_zh = titleZh;
+  paperRecord.status = "completed";
+  paperRecord.rendered_html = renderedHtmlZh;
+  paperRecord.rendered_html_zh = renderedHtmlZh;
+  paperRecord.summary_preview = plainForAI.slice(0, 360) + "...";
+  paperRecord.ai_context = plainForAI.slice(0, 30000);
+
+  setProg(100, "✅ 非 AI 全文翻译已完成！（消耗 0 Token）", "\n✅ 全部章节与主图图注翻译完成！");
+  await saveFullPaperRecord(paperRecord);
+  document.getElementById("modal-upload").classList.add("hidden");
+  await loadLibraryCatalog();
+  await openPaperInReader(paperRecord.id, "zh");
 }

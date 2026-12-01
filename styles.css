@@ -1686,3 +1686,97 @@ mark.user-hl.has-note::after {
   background: var(--bg-subtle, #f8fafc);
   border: 1px solid var(--border, #e2e8f0);
 }
+
+
+/* ====================== Hierarchical, Deletable & Draggable Collections ====================== */
+.collection-item.col-tree-node {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  padding-right: 8px;
+  user-select: none;
+  transition: background 0.14s ease, box-shadow 0.14s ease;
+}
+.col-node-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.col-drag-grip {
+  opacity: 0.35;
+  cursor: grab;
+  font-size: 0.78rem;
+  letter-spacing: -1px;
+  flex-shrink: 0;
+}
+.collection-item.col-tree-node:hover .col-drag-grip {
+  opacity: 0.85;
+}
+.col-toggle-arrow {
+  width: 14px;
+  display: inline-flex;
+  justify-content: center;
+  font-size: 0.72rem;
+  cursor: pointer;
+  color: var(--text-muted, #64748b);
+  flex-shrink: 0;
+}
+.col-node-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.85rem;
+}
+.col-node-right {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.col-hover-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+}
+.collection-item.col-tree-node:hover .col-hover-actions {
+  display: inline-flex;
+}
+.col-act-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted, #64748b);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-size: 0.76rem;
+  line-height: 1;
+}
+.col-act-btn:hover {
+  background: var(--bg-hover, #e2e8f0);
+  color: var(--text-main, #0f172a);
+}
+.col-act-btn.col-act-del:hover {
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.12);
+}
+
+/* Drag & Drop Visual Indicators */
+.collection-item.col-dragging {
+  opacity: 0.45;
+}
+.collection-item.col-drop-before {
+  box-shadow: inset 0 2px 0 0 var(--accent, #0f766e);
+}
+.collection-item.col-drop-after {
+  box-shadow: inset 0 -2px 0 0 var(--accent, #0f766e);
+}
+.collection-item.col-drop-inside {
+  background: rgba(15, 118, 110, 0.14) !important;
+  outline: 1.5px dashed var(--accent, #0f766e);
+}

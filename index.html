@@ -154,7 +154,10 @@
       <div id="inspector-content" class="inspector-content hidden">
         <div class="inspector-actions">
           <button id="insp-btn-read" class="btn btn-primary btn-block">📖 打开阅读、批注与 AI 伴读</button>
-          <button id="insp-btn-translate-now" class="btn btn-accent-outline btn-block hidden">🌐 需要翻译：点击开始全文逐字精译</button>
+          <div id="insp-translate-row" class="hidden" style="display:flex;gap:6px;width:100%;">
+            <button id="insp-btn-translate-now" class="btn btn-accent-outline" style="flex:1;">⚡ AI 逐字精译</button>
+            <button id="insp-btn-translate-mt" class="btn btn-outline" style="flex:1;" title="使用百度/有道/免费机翻，不消耗大模型 Token">🌐 非AI翻译(零Token)</button>
+          </div>
           <div class="inspector-btn-row">
             <input type="file" id="insp-attach-pdf-input" accept=".pdf" class="hidden" />
             <button id="insp-btn-attach-pdf" class="btn btn-outline btn-sm" title="为通过 DOI/标题添加的文献挂载或更新本地全文 PDF">📎 挂载 PDF</button>
@@ -189,8 +192,11 @@
             <input type="text" id="insp-doi" class="insp-input" placeholder="10.xxxx/xxxxx" />
             <a id="insp-doi-link" href="#" target="_blank" rel="noopener" class="mini-link hidden">跳转原文 ↗</a>
           </div>
-          <label>所属分类文件夹</label>
-          <input type="text" id="insp-collection" class="insp-input" list="collection-datalist" placeholder="例如：皮肤与干细胞稳态" />
+          <label>所属分类文件夹（支持多级路径如 <code>主目录/子目录</code>）</label>
+          <div style="display:flex;gap:6px;">
+            <input type="text" id="insp-collection" class="insp-input" list="collection-datalist" placeholder="例如：皮肤与干细胞稳态" />
+            <button type="button" class="btn btn-outline btn-sm btn-quick-new-folder" data-target-input="insp-collection" style="white-space:nowrap;" title="直接新建文件夹或子文件夹">＋ 新建</button>
+          </div>
           <datalist id="collection-datalist"></datalist>
           <label>标签（英文逗号分隔）</label>
           <input type="text" id="insp-tags" class="insp-input" placeholder="活体成像, 成纤维细胞, Cell" />
@@ -230,21 +236,25 @@
         </div>
 
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <button id="btn-reader-translate-now" class="btn btn-primary btn-sm hidden">🌐 需要全文翻译（启动 AI 逐字精译）</button>
+          <button id="btn-reader-translate-now" class="btn btn-primary btn-sm hidden">⚡ AI 逐字精译</button>
+          <button id="btn-reader-translate-mt" class="btn btn-outline btn-sm hidden" title="使用百度/有道/免费机翻，不消耗大模型 Token">🌐 非AI翻译（零Token）</button>
           <button id="btn-toggle-pin-mode" class="btn btn-outline btn-xs">📌 图上打点批注：关</button>
         </div>
       </div>
 
       <div class="reader-hint-bar">
-        <span>💡 <strong>精读与修复技巧：</strong>在中/英文下均可划选文字<strong>高亮 / 批注 / AI 三连问</strong>；按住 <code>Alt</code> 点击插图可打点批注；若发现漏译或图片显示不全，点击<strong>「🔍 Recheck 修复」</strong>一键补全。</span>
+        <span>💡 <strong>精读与修复技巧：</strong>在中/英文下均可划选文字<strong>右击对照 / 高亮 / 批注 / AI 三连问</strong>；按住 <code>Alt</code> 点击插图可打点批注；若发现漏译或图片显示不全，点击<strong>「🔍 Recheck 修复」</strong>一键补全。</span>
       </div>
 
       <!-- Blank State Banner when user switches to 中文 before confirming translation -->
       <div id="reader-untranslated-blank" class="reader-blank-canvas hidden">
         <div class="blank-canvas-inner">
           <div style="font-size:2.1rem;margin-bottom:8px;">📄 → 🇨🇳</div>
-          <p class="text-muted" style="margin:0 0 14px;">当前文献尚未确认进行中文翻译（中文页为空白）。您可切换上方<strong>「🇬🇧 英文」</strong>直接阅读原文，或点击下方按钮开始全文逐字精译：</p>
-          <button id="btn-blank-confirm-translate" class="btn btn-primary">✨ 需要翻译：确认并开始全文逐字精译</button>
+          <p class="text-muted" style="margin:0 0 14px;">当前文献尚未进行中文翻译。您可切换上方<strong>「🇬🇧 英文」</strong>直接阅读原文，或任选以下两种方式翻译全文：</p>
+          <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+            <button id="btn-blank-confirm-translate" class="btn btn-primary">⚡ AI 逐字精译 + 组会批判总结</button>
+            <button id="btn-blank-confirm-mt" class="btn btn-outline">🌐 非 AI 翻译（百度 / 有道 / 免费 · 零 Token）</button>
+          </div>
         </div>
       </div>
 
@@ -334,6 +344,7 @@
     <div class="bp-header">
       <span id="bp-title">🌐 中英对照 · 对应英文原文</span>
       <div class="bp-actions">
+        <button id="bp-btn-mt-align" class="btn btn-ghost btn-sm" title="使用非 AI 机器翻译即时直译选中句（零 Token）">🌐 零Token直译</button>
         <button id="bp-btn-ai-align" class="btn btn-ghost btn-sm" title="使用 AI 精准逐句对齐/还原">🎯 AI 精准对齐</button>
         <button id="bp-btn-copy" class="btn btn-ghost btn-sm" title="复制对照内容">📋 复制</button>
         <button id="bp-btn-close" class="modal-close" style="font-size:0.95rem;">✕</button>
@@ -380,7 +391,10 @@
           <div class="form-row-2" style="margin-top:14px;">
             <div>
               <label>归入专题分类文件夹</label>
-              <input type="text" id="upload-collection-input" class="insp-input" list="collection-datalist" value="组会待汇报" />
+              <div style="display:flex;gap:6px;">
+                <input type="text" id="upload-collection-input" class="insp-input" list="collection-datalist" value="组会待汇报" />
+                <button type="button" class="btn btn-outline btn-sm btn-quick-new-folder" data-target-input="upload-collection-input" style="white-space:nowrap;">＋ 新建文件夹</button>
+              </div>
             </div>
             <div>
               <label>自定义标签（逗号分隔）</label>
@@ -389,19 +403,19 @@
           </div>
 
           <div class="upload-rules-summary">
-            <strong>✅ 已内置您的博士生文献汇报专属规则：</strong>
+            <strong>✅ 已内置双轨翻译模式（按需选择）：</strong>
             <ul>
-              <li>除参考文献、致谢、作者贡献、经费与利益冲突自动剔除外，其余<strong>正文与主图图注忠于原文逐字精译，绝不删改或缩写</strong>；</li>
-              <li>专业/生僻词汇自动采用 <code>中文（English term，简明释义）</code> 格式，保留全部 <code>Figure</code> 引用并嵌入高清原图；</li>
-              <li><strong>Supplementary Figures &amp; Movies</strong> 自动提取高清图/视频播放器放入文末专属章节，<strong>不翻译，完整保留原版英文图注</strong>；</li>
-              <li>翻译完成后自动附加：<strong>核心新颖点、科学重要性、领域背景补充、实验设计批判性审视（六大维度）与组会答辩话术</strong>。</li>
+              <li><strong>⚡ AI 逐字精译模式</strong>：保留全部专业词汇英文括注、图表跳转标签，并自动生成<strong>核心新颖点、背景词汇表、实验设计批判与组会答辩话术</strong>；</li>
+              <li><strong>🌐 非 AI 翻译模式（不消耗大模型 Token）</strong>：支持<strong>免配置免费机翻 / 百度翻译 / 有道翻译 / DeepL</strong>（可在右上角「⚙️ 设置」中切换），极速翻译全文与主图图注；</li>
+              <li><strong>Supplementary Figures &amp; Movies</strong> 自动提取高清图/视频播放器放入文末专属章节，保留原版英文图注。</li>
             </ul>
           </div>
 
-          <div class="modal-footer">
+          <div class="modal-footer" style="flex-wrap:wrap;gap:8px;">
             <button class="btn btn-ghost" data-close="modal-upload">取消</button>
-            <button id="btn-ingest-only" class="btn btn-primary" disabled>📥 先加入文献库（提取英文与插图，暂不翻译）</button>
-            <button id="btn-start-translation" class="btn btn-outline" disabled>⚡ 入库并立即全文精译</button>
+            <button id="btn-ingest-only" class="btn btn-primary" disabled>📥 先加入文献库（暂不翻译）</button>
+            <button id="btn-start-mt-translation" class="btn btn-outline" disabled title="使用百度/有道/免费机翻，不消耗大模型 Token">🌐 入库并用非AI翻译（零Token）</button>
+            <button id="btn-start-translation" class="btn btn-outline" disabled>⚡ 入库并用 AI 逐字精译</button>
           </div>
         </div>
 
@@ -459,10 +473,34 @@
         </div>
 
         <div class="modal-footer" style="margin-top:18px;">
-          <button id="btn-test-ai" class="btn btn-outline">🔌 测试连通性</button>
+          <button id="btn-test-ai" class="btn btn-outline">🔌 测试 AI 连通性</button>
           <button id="btn-save-settings" class="btn btn-primary">保存设置</button>
         </div>
         <div id="setting-test-result" style="margin-top:10px;font-size:0.85rem;"></div>
+
+        <!-- Non-AI Machine Translation Configuration Section -->
+        <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border);">
+          <h4 style="margin:0 0 8px;font-size:0.96rem;">🌐 非 AI 传统机器翻译设置（零大模型 Token 消耗）</h4>
+          <label>默认非 AI 翻译引擎</label>
+          <select id="setting-mt-engine" class="insp-input"></select>
+          <p id="setting-mt-hint" class="text-muted" style="font-size:0.82rem;margin:6px 0 10px;"></p>
+
+          <div id="setting-mt-creds-box" class="hidden">
+            <div id="setting-mt-appid-wrap">
+              <label id="setting-mt-appid-label">AppID / 应用 ID</label>
+              <input type="text" id="setting-mt-appid" class="insp-input" placeholder="输入平台分配的 AppID / AppKey" />
+            </div>
+            <div id="setting-mt-secret-wrap" style="margin-top:8px;">
+              <label id="setting-mt-secret-label">密钥 (Secret Key / Auth Key)</label>
+              <input type="password" id="setting-mt-secret" class="insp-input" placeholder="输入对应的密钥" />
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;">
+            <span id="setting-mt-test-result" style="font-size:0.83rem;"></span>
+            <button id="btn-test-mt" class="btn btn-outline btn-sm" type="button">🔌 测试非 AI 翻译</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -592,7 +630,10 @@
         <div class="form-row-2" style="margin-top:10px;">
           <div>
             <label style="margin-top:2px;">归入专题分类文件夹</label>
-            <input type="text" id="doi-collection-input" class="insp-input" list="collection-datalist" value="组会待汇报" />
+            <div style="display:flex;gap:6px;">
+              <input type="text" id="doi-collection-input" class="insp-input" list="collection-datalist" value="组会待汇报" />
+              <button type="button" class="btn btn-outline btn-sm btn-quick-new-folder" data-target-input="doi-collection-input" style="white-space:nowrap;">＋ 新建文件夹</button>
+            </div>
           </div>
           <div>
             <label style="margin-top:2px;">附加自定义标签（可选）</label>
@@ -697,6 +738,28 @@
             <button id="btn-auth-switch-mode" class="btn btn-outline">🔄 切换其他账号</button>
             <button id="btn-auth-logout" class="btn btn-danger">🚪 退出登录</button>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL 7: CREATE / NEST FOLDER DIALOG                                  -->
+  <!-- ===================================================================== -->
+  <div id="modal-folder-create" class="modal-backdrop hidden" style="z-index:4300;">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3>📁 新建专题分类文件夹</h3>
+        <button class="modal-close" data-close="modal-folder-create">✕</button>
+      </div>
+      <div class="modal-body">
+        <label>上级目录（可选择作为顶层文件夹，或嵌套在现有文件夹下）</label>
+        <select id="folder-parent-select" class="insp-input"></select>
+        <label style="margin-top:10px;">新文件夹名称</label>
+        <input type="text" id="folder-new-name-input" class="insp-input" placeholder="例如：肺纤维化消退" />
+        <div class="modal-footer" style="margin-top:16px;">
+          <button class="btn btn-ghost" data-close="modal-folder-create">取消</button>
+          <button id="btn-confirm-create-folder" class="btn btn-primary">✓ 创建文件夹</button>
         </div>
       </div>
     </div>

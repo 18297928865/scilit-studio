@@ -304,6 +304,33 @@ async def api_ai_stream(request: Request, payload: dict = Body(...)):
     return StreamingResponse(event_gen(), media_type="text/event-stream")
 
 
+@app.post("/api/mt/translate")
+async def api_mt_translate(payload: dict = Body(...)):
+    """Non-AI traditional machine translation proxy (Google Free / Baidu / Youdao / DeepL — zero LLM tokens)."""
+    engine = payload.get("engine", "google_free")
+    texts = payload.get("texts") or []
+    if not isinstance(texts, list) or len(texts) == 0:
+        return {"translations": []}
+    app_id = payload.get("app_id", "")
+    secret_key = payload.get("secret_key", "")
+    source = payload.get("source", "en")
+    target = payload.get("target", "zh-CN")
+    try:
+        from backend.mt_providers import translate_texts_non_ai
+        res = await asyncio.to_thread(
+            translate_texts_non_ai,
+            engine=engine,
+            texts=[str(x) for x in texts],
+            app_id=app_id,
+            secret_key=secret_key,
+            source=source,
+            target=target,
+        )
+        return {"ok": True, "translations": res}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 # ====================== Protected Per-User Library Endpoints ======================
 
 @app.get("/api/library")
