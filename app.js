@@ -2839,16 +2839,43 @@ function bindAuthModalEvents() {
     });
   });
 
-  // Unified Login Submit (seamlessly checks local/connected server first, falls back to local account)
+  // Unified Login Submit (seamlessly checks local/connected server first; on remote machines,
+  // auto-discovers the host's live remote URL when `host` logs in and host Antigravity is running!)
   const doLogin = async () => {
     const u = document.getElementById("auth-login-username").value.trim();
     const p = document.getElementById("auth-login-password").value;
     const errEl = document.getElementById("auth-login-err");
+    const submitBtn = document.getElementById("btn-auth-submit-login");
+    const origBtnText = submitBtn ? submitBtn.textContent : "登录";
     errEl.classList.add("hidden");
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "⏳ 登录中...";
+    }
     try {
       if (!window.scilitAI.serverOnline) {
         await window.scilitAI.probeEnvironment();
       }
+
+      let autoConnectedMsg = "";
+      // If logging in as `host` from another machine (no local server detected), auto-fetch remote URL!
+      if (!window.scilitAI.serverOnline && u.toLowerCase() === "host" && p && window.scilitAuth.discoverHostRemoteUrl) {
+        if (submitBtn) submitBtn.textContent = "🔍 检测本机 Antigravity 远程地址...";
+        const disc = await window.scilitAuth.discoverHostRemoteUrl(p);
+        if (disc.found && !disc.passwordValid) {
+          throw new Error("host 账号密码错误");
+        }
+        if (disc.liveUrl) {
+          window.scilitAuth.setServerBase(disc.liveUrl);
+          await window.scilitAI.probeEnvironment();
+          if (window.scilitAI.serverOnline) {
+            autoConnectedMsg = `⚡ 已检测到本机 Antigravity 在线，自动连接远程地址成功！`;
+          }
+        } else if (disc.found && disc.passwordValid && !disc.liveUrl) {
+          autoConnectedMsg = "ℹ️ 已验证 host 账号，但本机 Antigravity 当前未开启，已进入本地模式。";
+        }
+      }
+
       if (window.scilitAI.serverOnline) {
         await window.scilitAuth.loginServer(u, p);
       } else {
@@ -2857,9 +2884,17 @@ function bindAuthModalEvents() {
       document.getElementById("auth-login-password").value = "";
       await onAuthStateChanged();
       document.getElementById("modal-auth").classList.add("hidden");
+      if (autoConnectedMsg && typeof window.showStudioToast === "function") {
+        window.showStudioToast(autoConnectedMsg, autoConnectedMsg.startsWith("⚡") ? "success" : "info", 5200);
+      }
     } catch (e) {
       errEl.textContent = "❌ " + e.message;
       errEl.classList.remove("hidden");
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origBtnText;
+      }
     }
   };
   document.getElementById("btn-auth-submit-login")?.addEventListener("click", doLogin);

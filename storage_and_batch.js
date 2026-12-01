@@ -33,6 +33,7 @@
       setTimeout(() => el.remove(), 260);
     }, durationMs);
   }
+  window.showStudioToast = showStudioToast;
 
   function revokeActivePdfUrl() {
     if (_activePdfObjectUrl) {

@@ -4,6 +4,7 @@ __pycache__/
 .scilit_users.json
 .scilit_sessions.json
 .scilit_cloud_state.json
+.scilit_beacon_state.json
 .tools/
 
 users_data/

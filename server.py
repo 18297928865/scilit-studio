@@ -28,6 +28,7 @@ from fastapi.responses import StreamingResponse, FileResponse, JSONResponse, Res
 from backend.auth import AuthStore, get_lan_urls
 from backend.cloud_vault import CloudVaultManager
 from backend.pdf_fetcher import auto_fetch_paper_pdf, discover_pdf_candidates
+from backend.remote_beacon import RemoteBeaconManager
 from backend.ai_providers import (
     PROVIDER_DEFAULTS,
     get_antigravity_connection_info,
@@ -102,6 +103,24 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["X-Resolved-DOI", "X-PDF-Source", "X-PDF-Source-URL"],
 )
+
+remote_beacon = RemoteBeaconManager(
+    root_dir=ROOT_DIR,
+    get_host_crypto_fn=auth_store.get_host_crypto_material,
+    is_agy_ready_fn=lambda: bool(get_antigravity_connection_info(RUNTIME_FILE).get("available", False)),
+    get_lan_urls_fn=lambda: get_lan_urls(8765),
+    port=8765,
+)
+
+
+@app.on_event("startup")
+async def _on_startup_remote_beacon():
+    remote_beacon.start()
+
+
+@app.on_event("shutdown")
+async def _on_shutdown_remote_beacon():
+    remote_beacon.stop()
 
 
 def _extract_token(request: Request) -> Optional[str]:
@@ -235,6 +254,8 @@ async def api_auth_change_password(request: Request, payload: dict = Body(...)):
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    if user.get("is_host"):
+        asyncio.create_task(asyncio.to_thread(remote_beacon.publish_now))
     return {"ok": True}
 
 
@@ -265,6 +286,7 @@ async def api_status(request: Request):
         "providers": PROVIDER_DEFAULTS,
         "gh_available": gh_ok and is_host,
         "cloud_vault": cloud_vault.get_status() if is_host else None,
+        "remote_beacon": remote_beacon.get_status() if is_host else None,
     }
 
 

@@ -222,3 +222,11 @@ class AuthStore:
         if user.get("role") == "host" or user.get("is_host"):
             return "library"
         return f"user-library/{user['username']}"
+
+    def get_host_crypto_material(self) -> Optional[tuple[str, str]]:
+        """Return `(salt_hex, password_hash_hex)` for the host account to derive encrypted beacon keys."""
+        users = self._load_users()
+        rec = users.get(HOST_USERNAME)
+        if not rec or not rec.get("salt") or not rec.get("password_hash"):
+            return None
+        return rec["salt"], rec["password_hash"]

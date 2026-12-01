@@ -24,6 +24,48 @@
     return (h >>> 0).toString(16).padStart(8, "0");
   }
 
+  function hexToBytes(hex) {
+    const clean = String(hex || "").trim();
+    const out = new Uint8Array(clean.length / 2);
+    for (let i = 0; i < out.length; i++) {
+      out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+    }
+    return out;
+  }
+
+  function base64ToBytes(b64) {
+    const bin = atob(String(b64 || ""));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function decryptHostBeaconEnvelope(envelope, password) {
+    if (!envelope || !envelope.salt || !envelope.iv || !envelope.ct) return null;
+    if (!(window.crypto && window.crypto.subtle)) return null;
+    const enc = new TextEncoder();
+    const saltBytes = hexToBytes(envelope.salt);
+    const baseKey = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+    const dkBits = await crypto.subtle.deriveBits(
+      { name: "PBKDF2", salt: saltBytes, iterations: envelope.iterations || 120000, hash: "SHA-256" },
+      baseKey,
+      256
+    );
+    const dkBytes = new Uint8Array(dkBits);
+    const domainBytes = enc.encode(":scilit-host-beacon-v1");
+    const combined = new Uint8Array(dkBytes.length + domainBytes.length);
+    combined.set(dkBytes, 0);
+    combined.set(domainBytes, dkBytes.length);
+    const aesKeyBytes = await crypto.subtle.digest("SHA-256", combined);
+    const aesKey = await crypto.subtle.importKey("raw", aesKeyBytes, "AES-GCM", false, ["decrypt"]);
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: base64ToBytes(envelope.iv) },
+      aesKey,
+      base64ToBytes(envelope.ct)
+    );
+    return JSON.parse(new TextDecoder().decode(plainBuf));
+  }
+
   class SciLitAuthClient {
     constructor() {
       this.serverBase = (localStorage.getItem(KEY_SERVER_BASE) || "").replace(/\/+$/, "");
@@ -168,6 +210,85 @@
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.detail || `修改密码失败 (${r.status})`);
       return true;
+    }
+
+    /**
+     * Automatically discover & verify the host machine's live remote URL when logging in as `host`
+     * from another machine (e.g., via GitHub Pages). Decrypts the AES-256-GCM beacon using the user's
+     * password; succeeds ONLY if the password is correct AND the host's Antigravity is currently running.
+     */
+    async discoverHostRemoteUrl(password) {
+      try {
+        const cfgResp = await fetch(`./beacon_config.json?t=${Date.now()}`, { cache: "no-store" });
+        if (!cfgResp.ok) return { found: false };
+        const cfg = await cfgResp.json();
+        if (!cfg || !cfg.gist_id) return { found: false };
+
+        let envelope = null;
+        // Prefer GitHub Gist API first (zero CDN staleness -> sub-second updates)
+        if (cfg.api_url) {
+          try {
+            const gResp = await fetch(`${cfg.api_url}?t=${Date.now()}`, {
+              headers: { Accept: "application/vnd.github+json" },
+              cache: "no-store",
+            });
+            if (gResp.ok) {
+              const gJson = await gResp.json();
+              const content = gJson?.files?.["scilit_host_beacon.json"]?.content;
+              if (content) envelope = JSON.parse(content);
+            }
+          } catch (_) {}
+        }
+        // Fallback to raw gist URL
+        if (!envelope && cfg.raw_url) {
+          try {
+            const rResp = await fetch(`${cfg.raw_url}?t=${Date.now()}`, { cache: "no-store" });
+            if (rResp.ok) envelope = await rResp.json();
+          } catch (_) {}
+        }
+        if (!envelope) return { found: false };
+
+        let payload = null;
+        try {
+          payload = await decryptHostBeaconEnvelope(envelope, password);
+        } catch (_) {
+          // AES-GCM tag mismatch => password does not match host's current password
+          return { found: true, passwordValid: false };
+        }
+        if (!payload) return { found: true, passwordValid: false };
+
+        if (!payload.antigravity_ready) {
+          return { found: true, passwordValid: true, antigravityReady: false, liveUrl: "" };
+        }
+
+        const candidates = [];
+        for (const u of payload.remote_urls || []) {
+          if (u && !candidates.includes(u)) candidates.push(u.replace(/\/+$/, ""));
+        }
+        if (location.protocol !== "https:") {
+          for (const u of payload.lan_urls || []) {
+            if (u && !candidates.includes(u)) candidates.push(u.replace(/\/+$/, ""));
+          }
+        }
+
+        for (const base of candidates) {
+          try {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 6500);
+            const stResp = await fetch(`${base}/api/status`, { signal: ctrl.signal });
+            clearTimeout(timer);
+            if (!stResp.ok) continue;
+            const st = await stResp.json().catch(() => null);
+            if (st && st.local_backend && st.antigravity?.host_ready) {
+              return { found: true, passwordValid: true, antigravityReady: true, liveUrl: base };
+            }
+          } catch (_) {}
+        }
+
+        return { found: true, passwordValid: true, antigravityReady: false, liveUrl: "", stale: true };
+      } catch (_) {
+        return { found: false };
+      }
     }
 
     /* -------- Offline Browser-Only Password Accounts (Static GitHub Pages Mode) -------- */
