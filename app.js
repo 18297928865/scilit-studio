@@ -1811,14 +1811,7 @@ async function executeTranslationForRecord(paperRecord, { setProg, logBox, signa
     htmlSections.push(suppHtml);
   }
 
-  setProg(86, "第三步：生成核心新颖点、科学意义、背景知识补充与实验设计批判性审视...", "\n▶ 正在撰写组会汇报深度总结与实验设计批判性审视...");
-  const fullContextSample = chunks.map(c => c.text).join("\n\n").slice(0, 26000);
-  const critiqueMd = await window.scilitAI.stream({
-    systemPrompt: window.SCILIT_PROMPTS.SUMMARY_CRITIQUE_SYSTEM,
-    userPrompt: `论文标题：${paperRecord.title_en}\n中文译题：${titleZh}\n\n论文核心全文摘录：\n${fullContextSample}`,
-    signal
-  });
-  htmlSections.push(`<section id="sec-critical-summary" class="critical-summary-section">${renderMarkdownWithFigRefs(critiqueMd)}</section>`);
+  setProg(98, "✅ 全文逐字翻译完成，正在保存...", "\n✅ 全部正文与主图图注翻译完成！（如需在文末添加总结、实验设计批判与答辩话术，可在阅读器文末一键按需生成）");
 
   const renderedHtmlZh = htmlSections.join("\n\n");
   const plainForAI = renderedHtmlZh.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
@@ -1834,6 +1827,90 @@ async function executeTranslationForRecord(paperRecord, { setProg, logBox, signa
   document.getElementById("modal-upload").classList.add("hidden");
   await loadLibraryCatalog();
   await openPaperInReader(paperRecord.id, "zh");
+}
+
+async function generateOptionalCritiqueForCurrentPaper(replaceExisting = false) {
+  const p = state.currentPaper;
+  if (!p) return;
+  if (!window.scilitAI.isConfigured()) {
+    alert("请先在右上角「⚙️ AI 设置」中配置可用的 AI 引擎（或连通本机 Antigravity）。");
+    document.getElementById("btn-open-settings")?.click();
+    return;
+  }
+
+  const article = document.getElementById("reader-article");
+  if (!article) return;
+
+  const cta = document.getElementById("optional-critique-cta");
+  const btn = document.getElementById(replaceExisting ? "btn-regenerate-optional-critique" : "btn-generate-optional-critique");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ 正在生成总结、实验设计批判与答辩话术...";
+  }
+
+  // Create or reuse live streaming container at the very bottom of the article
+  let sec = article.querySelector("#sec-critical-summary");
+  if (!sec) {
+    sec = document.createElement("section");
+    sec.id = "sec-critical-summary";
+    sec.className = "critical-summary-section";
+    if (cta) article.insertBefore(sec, cta);
+    else article.appendChild(sec);
+  }
+  sec.innerHTML = `<p class="text-muted">⏳ 正在基于全文撰写【核心新颖点、科学意义、背景词汇、实验设计批判性审视与组会答辩话术】...</p>`;
+  sec.scrollIntoView({ behavior: "smooth", block: "start" });
+
+  const fullContextSample = (p.raw_chunks && p.raw_chunks.length > 0)
+    ? p.raw_chunks.map(c => c.text).join("\n\n").slice(0, 26000)
+    : (p.ai_context || article.textContent || "").slice(0, 26000);
+
+  try {
+    let critiqueMd = "";
+    await window.scilitAI.stream({
+      systemPrompt: window.SCILIT_PROMPTS.SUMMARY_CRITIQUE_SYSTEM,
+      userPrompt: `论文标题：${p.title_en || ""}\n中文译题：${p.title_zh || ""}\n\n论文核心全文摘录：\n${fullContextSample}`,
+      onDelta: (_, full) => {
+        critiqueMd = full;
+        sec.innerHTML = renderMarkdownWithFigRefs(full);
+      }
+    });
+
+    const secHtml = `<section id="sec-critical-summary" class="critical-summary-section">${renderMarkdownWithFigRefs(critiqueMd)}</section>`;
+    let baseHtml = (p.rendered_html_zh || p.rendered_html || "").replace(/<section[^>]*id="sec-critical-summary"[\s\S]*?<\/section>/gi, "").trim();
+    const updatedHtml = baseHtml + "\n\n" + secHtml;
+
+    p.rendered_html_zh = updatedHtml;
+    p.rendered_html = updatedHtml;
+    await saveFullPaperRecord(p);
+    renderReaderArticle();
+    renderReaderTOC();
+    applyAllAnnotationsToDOM();
+    if (typeof window.showStudioToast === "function") {
+      window.showStudioToast("✅ 已在文末添加总结、实验设计批判与答辩话术！", "success", 3600);
+    }
+  } catch (err) {
+    sec.innerHTML = `<p style="color:#dc2626;">❌ 生成失败：${escapeHtml(err.message)}</p>`;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = replaceExisting ? "🔄 重新生成文末总结与批判" : "✨ 生成并添加到文末";
+    }
+  }
+}
+
+async function removeOptionalCritiqueForCurrentPaper() {
+  const p = state.currentPaper;
+  if (!p) return;
+  if (!confirm("确定移除文末的「总结、实验设计批判与答辩话术」章节吗？（不会影响正文译文，随时可重新生成）")) return;
+  const cleaned = (p.rendered_html_zh || p.rendered_html || "").replace(/<section[^>]*id="sec-critical-summary"[\s\S]*?<\/section>/gi, "").trim();
+  p.rendered_html_zh = cleaned;
+  p.rendered_html = cleaned;
+  await saveFullPaperRecord(p);
+  renderReaderArticle();
+  renderReaderTOC();
+  applyAllAnnotationsToDOM();
+  if (typeof window.showStudioToast === "function") {
+    window.showStudioToast("🗑️ 已移除文末总结与批判章节", "info", 2600);
+  }
 }
 
 function renderMainFigureHtml(mf) {
@@ -1991,6 +2068,41 @@ function renderReaderArticle() {
   }
 
   article.innerHTML = html;
+
+  // In Chinese translated view, render an optional on-demand footer control for Summary / Critique / Defense!
+  if (state.readerLang === "zh" && translated) {
+    const hasCritique = !!article.querySelector("#sec-critical-summary");
+    const ctaDiv = document.createElement("div");
+    ctaDiv.id = "optional-critique-cta";
+    ctaDiv.style.cssText = "margin-top:28px;padding:18px 20px;border:1px dashed var(--border, #cbd5e1);border-radius:12px;background:var(--bg-subtle, #f8fafc);display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;";
+    if (!hasCritique) {
+      ctaDiv.innerHTML = `
+        <div>
+          <strong style="font-size:0.95rem;">✨ 按需添加：组会汇报总结 · 实验设计批判与答辩话术</strong>
+          <div class="text-muted" style="font-size:0.82rem;margin-top:4px;">当前仅包含忠于原文的逐字中文译文与插图；如需补充核心新颖点、背景词汇表、实验设计批判性审视与答辩话术，可按需一键生成并追加至文末。</div>
+        </div>
+        <button id="btn-generate-optional-critique" class="btn btn-primary btn-sm">✨ 生成并添加到文末</button>
+      `;
+      ctaDiv.querySelector("#btn-generate-optional-critique")?.addEventListener("click", () => {
+        generateOptionalCritiqueForCurrentPaper(false);
+      });
+    } else {
+      ctaDiv.innerHTML = `
+        <span class="text-muted" style="font-size:0.82rem;">已于文末附加组会总结、实验设计批判与答辩话术章节</span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="btn-regenerate-optional-critique" class="btn btn-outline btn-xs">🔄 重新生成</button>
+          <button id="btn-remove-optional-critique" class="btn btn-ghost btn-xs" style="color:var(--danger);">🗑️ 移除该章节</button>
+        </div>
+      `;
+      ctaDiv.querySelector("#btn-regenerate-optional-critique")?.addEventListener("click", () => {
+        generateOptionalCritiqueForCurrentPaper(true);
+      });
+      ctaDiv.querySelector("#btn-remove-optional-critique")?.addEventListener("click", () => {
+        removeOptionalCritiqueForCurrentPaper();
+      });
+    }
+    article.appendChild(ctaDiv);
+  }
 
   // Rewrite protected library asset URLs (`library/...`, `user-library/...`) for remote host & token auth
   if (window.scilitAuth) {
