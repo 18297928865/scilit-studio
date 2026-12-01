@@ -470,7 +470,7 @@ async def api_update_meta(paper_id: str, request: Request, updates: dict = Body(
         raise HTTPException(status_code=404, detail="文献不存在")
     with open(pjson, "r", encoding="utf-8") as f:
         pdata = json.load(f)
-    for k in ("title_zh", "title_en", "authors", "journal", "year", "doi", "collection", "tags", "starred"):
+    for k in ("title_zh", "title_en", "authors", "journal", "year", "doi", "collection", "tags", "starred", "ref_dois", "manual_cites_ids", "global_cited_by_count"):
         if k in updates:
             pdata[k] = updates[k]
     with open(pjson, "w", encoding="utf-8") as f:

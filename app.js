@@ -117,37 +117,47 @@ const state = {
 /* ====================== Markdown & Figure Ref Helpers ====================== */
 function renderMarkdownWithFigRefs(mdText) {
   if (!mdText) return "";
-  // Convert [[Figure 1A]], [[Fig. S2B]], [[Video S1]] or standalone Figure 1A / Figure S2 / Video S1 into clickable jumps
-  let processed = mdText.replace(/\[\[\s*([^\]]+?)\s*\]\]/g, (_, label) => {
+  // Use safe placeholders before Markdown parsing so we NEVER double-wrap `<a>` or corrupt `<img alt="Figure 1">`!
+  const tokens = [];
+  const processed = String(mdText).replace(/\[\[\s*([^\]]+?)\s*\]\]/g, (_, label) => {
+    const idx = tokens.length;
     const href = resolveFigHref(label);
-    return `<a href="${href}" class="fig-ref">${escapeHtml(label)}</a>`;
+    tokens.push(`<a href="${href}" class="fig-ref">${escapeHtml(label)}</a>`);
+    return `@@SCILIT_FIGREF_${idx}@@`;
   });
 
-  // Also link bare `(Figure 1A)` / `(Figures 2B and 2C)` if not already inside <a>
   let html = window.marked ? window.marked.parse(processed) : `<p>${escapeHtml(processed)}</p>`;
-  html = html.replace(/\b((?:Figures?|Figs?\.|Extended Data Figs?\.?|Videos?|Movies?)\s*(?:S?\d+[A-Za-z]?(?:\s*(?:,|and|–|-)\s*S?\d*[A-Za-z]?)*))/g, (m) => {
-    const href = resolveFigHref(m);
-    return `<a href="${href}" class="fig-ref">${m}</a>`;
-  });
+  html = html.replace(/@@SCILIT_FIGREF_(\d+)@@/g, (_, idx) => tokens[Number(idx)] || "");
   return html;
 }
 
+function normalizeFigKeyFromText(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (/graphical\s*abstract|图文摘要|\bga\b/i.test(s)) return "fig-ga";
+  if (/video|movie|视频/i.test(s)) {
+    const nm = s.match(/(\d+)/);
+    return nm ? `video-s${nm[1]}` : "sec-supp";
+  }
+  if (/extended\s+data|扩展数据图/i.test(s)) {
+    const nm = s.match(/(\d+)/);
+    return nm ? `ed-fig-${nm[1]}` : "sec-supp";
+  }
+  if (/(?:Figure|Fig\.?|Figs\.?|补充图|附图)\s*S\s*(\d+)/i.test(s) || /^#?fig-?s(\d+)/i.test(s) || /\bS(\d+)[A-Za-z]?\b/.test(s)) {
+    const nm = s.match(/S\s*(\d+)/i);
+    return nm ? `fig-s${nm[1]}` : "sec-supp";
+  }
+  const m = s.match(/(?:Figures?|Figs?\.?|图|^#?fig(?:ure)?-?)\s*(\d+)/i) || s.match(/(\d+)/);
+  return m ? `fig-${m[1]}` : "";
+}
+
 function resolveFigHref(label) {
-  const s = label.trim();
-  if (/video|movie/i.test(s)) {
-    const nm = s.match(/(\d+)/);
-    return nm ? `#video-S${nm[1]}` : "#sec-supp-materials";
-  }
-  if (/extended\s+data/i.test(s)) {
-    const nm = s.match(/(\d+)/);
-    return nm ? `#ed-fig-${nm[1]}` : "#sec-supp-materials";
-  }
-  if (/(?:Figure|Fig\.?)\s*S(\d+)/i.test(s) || /\bS(\d+)[A-Za-z]?\b/.test(s)) {
-    const nm = s.match(/S(\d+)/i);
-    return nm ? `#fig-S${nm[1]}` : "#sec-supp-materials";
-  }
-  const m = s.match(/(\d+)/);
-  return m ? `#fig-${m[1]}` : "#";
+  const key = normalizeFigKeyFromText(label);
+  if (!key) return "#";
+  if (key === "sec-supp") return "#sec-supp-materials";
+  if (key.startsWith("fig-s")) return `#fig-S${key.slice(5)}`;
+  if (key.startsWith("video-s")) return `#video-S${key.slice(7)}`;
+  return `#${key}`;
 }
 
 function escapeHtml(str) {
@@ -229,12 +239,16 @@ function updateAIBadgeUI() {
 
 /* ====================== View Switching ====================== */
 function switchWorkspaceView(viewName) {
-  const isLib = viewName === "library";
-  document.getElementById("view-library").classList.toggle("active", isLib);
-  document.getElementById("view-reader").classList.toggle("active", !isLib);
-  document.getElementById("tab-btn-library").classList.toggle("active", isLib);
-  document.getElementById("tab-btn-reader").classList.toggle("active", !isLib);
+  document.getElementById("view-library").classList.toggle("active", viewName === "library");
+  document.getElementById("view-reader").classList.toggle("active", viewName === "reader");
+  document.getElementById("view-graph")?.classList.toggle("active", viewName === "graph");
+  document.getElementById("tab-btn-library").classList.toggle("active", viewName === "library");
+  document.getElementById("tab-btn-reader").classList.toggle("active", viewName === "reader");
+  document.getElementById("tab-btn-graph")?.classList.toggle("active", viewName === "graph");
   document.getElementById("selection-toolbar").classList.add("hidden");
+  if (viewName === "graph" && window.renderCitationNetworkView) {
+    window.renderCitationNetworkView();
+  }
 }
 
 /* ====================== Library Catalog Loading & Zotero UI ====================== */
@@ -359,8 +373,16 @@ function getFilteredPapers() {
     );
   }
 
+  const citeStats = window.computeLibraryCitationIndex ? window.computeLibraryCitationIndex() : null;
+
   list.sort((a, b) => {
     if (state.sortBy === "year_desc") return (b.year || "").localeCompare(a.year || "");
+    if (state.sortBy === "cited_desc" && citeStats) {
+      const ca = (citeStats.citedByMap.get(a.id) || []).length;
+      const cb = (citeStats.citedByMap.get(b.id) || []).length;
+      if (cb !== ca) return cb - ca;
+      return (b.global_cited_by_count || 0) - (a.global_cited_by_count || 0);
+    }
     if (state.sortBy === "journal_asc") return (a.journal || "").localeCompare(b.journal || "");
     if (state.sortBy === "title_asc") return (a.title_zh || a.title_en || "").localeCompare(b.title_zh || b.title_en || "");
     return (b.added_at || "").localeCompare(a.added_at || "");
@@ -376,6 +398,7 @@ function isPaperTranslated(p) {
 
 function renderLibraryTable() {
   const list = getFilteredPapers();
+  const citeIndex = window.computeLibraryCitationIndex ? window.computeLibraryCitationIndex() : null;
   const tbody = document.getElementById("zotero-tbody");
   const empty = document.getElementById("library-empty-state");
   tbody.innerHTML = "";
@@ -401,6 +424,10 @@ function renderLibraryTable() {
       ? `<span class="status-badge-mini done">已精译</span>`
       : `<span class="status-badge-mini pending">未翻译</span>`;
 
+    const heatCellHtml = window.renderCitationHeatSquaresHtml
+      ? window.renderCitationHeatSquaresHtml(p, citeIndex)
+      : `<span>—</span>`;
+
     tr.innerHTML = `
       <td class="star-cell ${p.starred ? "starred" : ""}" title="切换星标">${p.starred ? "★" : "☆"}</td>
       <td>
@@ -410,6 +437,7 @@ function renderLibraryTable() {
       <td><div class="row-title-en" style="-webkit-line-clamp:2">${escapeHtml(p.authors || "—")}</div></td>
       <td>${p.journal ? `<span class="journal-pill">${escapeHtml(p.journal)}</span>` : "—"}</td>
       <td>${escapeHtml(p.year || "—")}</td>
+      <td class="rel-heat-cell">${heatCellHtml}</td>
       <td style="font-size:0.78rem;color:var(--text-muted)">${escapeHtml(figSummary)}</td>
       <td><span class="count-pill">${p.annotation_count || 0}</span></td>
       <td>
@@ -419,6 +447,15 @@ function renderLibraryTable() {
         </div>
       </td>
     `;
+
+    tr.querySelector(".rel-heat-cell")?.addEventListener("click", e => {
+      e.stopPropagation();
+      if (window.openPaperRelationsModal) window.openPaperRelationsModal(p.id);
+    });
+
+    tr.addEventListener("contextmenu", e => {
+      if (window.onLibraryRowRightClick) window.onLibraryRowRightClick(e, p.id);
+    });
 
     tr.querySelector(".star-cell").addEventListener("click", async e => {
       e.stopPropagation();
@@ -1760,20 +1797,174 @@ function renderReaderArticle() {
     });
   });
 
-  // Smooth inline figure ref jumps inside `#reader-scroll-container`
-  article.querySelectorAll('a[href^="#"]').forEach(a => {
-    a.addEventListener("click", e => {
-      const targetId = a.getAttribute("href").slice(1);
-      const targetEl = document.getElementById(targetId) || article.querySelector(`[id="${CSS.escape(targetId)}"]`);
-      if (targetEl) {
-        e.preventDefault();
-        targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
-        targetEl.classList.add("flash-locate");
-        setTimeout(() => targetEl.classList.remove("flash-locate"), 2400);
-      }
-    });
+  // Auto-index all figure containers (handles `<figure id="fig-1">`, `<figure id="fig1">`, `.figure-container`, `.fig-card`, etc.)
+  article.querySelectorAll("figure, .paper-figure, .figure-container, .figure-block, .fig-card, .movie-card").forEach((figEl, fIdx) => {
+    const idRaw = figEl.getAttribute("id") || "";
+    const altRaw = figEl.querySelector("img")?.getAttribute("alt") || "";
+    const capRaw = (figEl.querySelector("figcaption, .figure-img-caption, h4")?.textContent || "").slice(0, 120);
+    const key = normalizeFigKeyFromText(idRaw) || normalizeFigKeyFromText(altRaw) || normalizeFigKeyFromText(capRaw);
+    if (key) {
+      figEl.dataset.figKey = key;
+      if (!figEl.id) figEl.id = key.startsWith("fig-s") ? `fig-S${key.slice(5)}` : key;
+    } else if (!figEl.id) {
+      figEl.id = `fig-auto-${fIdx + 1}`;
+    }
   });
+
+  // Remove legacy broken inline `onclick="jumpToFig(...)"` attributes so delegated listener handles all jumps cleanly
+  article.querySelectorAll("a[onclick]").forEach(a => {
+    if ((a.getAttribute("onclick") || "").includes("jumpToFig")) {
+      a.removeAttribute("onclick");
+      a.classList.add("fig-ref");
+    }
+  });
+
+  // Safely auto-linkify bare `Figure 1A` / `Figs. 2B–D` / `Extended Data Fig. 1` / `图 1A` / `补充图 S2` in text nodes!
+  autoLinkifyFigureRefsInDOM(article);
 }
+
+function autoLinkifyFigureRefsInDOM(root) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const p = node.parentElement;
+      if (!p) return NodeFilter.FILTER_REJECT;
+      if (p.closest("a, button, figcaption, .figure-img-caption, h1, h2, h3, h4, code, pre, script, style")) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return /(?:Figures?|Figs?\.?|Extended\s+Data\s+Figs?\.?|Videos?|Movies?|补充图|附图|图)\s*S?\s*\d+/i.test(node.nodeValue || "")
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_SKIP;
+    }
+  });
+
+  const textNodes = [];
+  let cur;
+  while ((cur = walker.nextNode())) textNodes.push(cur);
+
+  const refRe = /(\b(?:Extended\s+Data\s+Figs?\.?|Figures?|Figs?\.?|Videos?|Movies?)\s*S?\s*\d+[A-Za-z]?(?:\s*(?:,|and|&|–|-|to)\s*S?\s*\d*[A-Za-z]?)*|(?:补充图|附图|图)\s*S?\s*\d+[A-Za-z]?)/gi;
+
+  for (const tNode of textNodes) {
+    const raw = tNode.nodeValue || "";
+    refRe.lastIndex = 0;
+    if (!refRe.test(raw)) continue;
+    refRe.lastIndex = 0;
+
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    let m;
+    while ((m = refRe.exec(raw)) !== null) {
+      if (m.index > last) frag.appendChild(document.createTextNode(raw.slice(last, m.index)));
+      const a = document.createElement("a");
+      a.className = "fig-ref";
+      a.href = resolveFigHref(m[0]);
+      a.textContent = m[0];
+      frag.appendChild(a);
+      last = m.index + m[0].length;
+    }
+    if (last < raw.length) frag.appendChild(document.createTextNode(raw.slice(last)));
+    tNode.parentNode?.replaceChild(frag, tNode);
+  }
+}
+
+function findSmartFigureTarget(article, rawHref, labelText = "") {
+  if (!article) return null;
+  const cleanId = String(rawHref || "").replace(/^#+/, "").trim();
+
+  // 1. Direct ID match (exact or case-insensitive)
+  if (cleanId) {
+    const direct = article.querySelector(`[id="${CSS.escape(cleanId)}"]`) || document.getElementById(cleanId);
+    if (direct && article.contains(direct)) return direct;
+    const lower = cleanId.toLowerCase();
+    const ci = Array.from(article.querySelectorAll("[id]")).find(el => el.id.toLowerCase() === lower);
+    if (ci) return ci;
+  }
+
+  // 2. Canonical `data-fig-key` match (`fig-1` <-> `fig1` <-> `figure-1`, `fig-s1` <-> `fig-S1`)
+  const key = normalizeFigKeyFromText(cleanId) || normalizeFigKeyFromText(labelText);
+  if (key) {
+    const byKey = article.querySelector(`[data-fig-key="${CSS.escape(key)}"]`);
+    if (byKey) return byKey;
+
+    // 3. Variant ID fallbacks (`fig-1` -> `fig1`, `figure1`, `figure-1`)
+    const numMatch = key.match(/^fig-(s?)(\d+)$/i);
+    if (numMatch) {
+      const sPart = numMatch[1] ? "s" : "";
+      const n = numMatch[2];
+      const candidates = [
+        `fig-${sPart}${n}`, `fig-${sPart.toUpperCase()}${n}`,
+        `fig${sPart}${n}`, `fig${sPart.toUpperCase()}${n}`,
+        `figure-${sPart}${n}`, `figure${sPart}${n}`,
+        `supp-fig-${n}`, `ed-fig-${n}`, `ed-fig${n}`,
+      ];
+      for (const cid of candidates) {
+        const hit = article.querySelector(`[id="${CSS.escape(cid)}"]`);
+        if (hit) return hit;
+      }
+    }
+
+    // 4. Fallback to Supplementary section if a specific supplementary figure wasn't cropped
+    if (key.startsWith("fig-s") || key.startsWith("video-s") || key.startsWith("ed-fig") || key === "sec-supp") {
+      const suppSec = article.querySelector("#sec-supp-materials, #sec-supp-figs, #sec-supp-movies");
+      if (suppSec) return suppSec;
+    }
+  }
+  return null;
+}
+
+function scrollReaderToElement(targetEl) {
+  if (!targetEl) return false;
+  const scroller = document.getElementById("reader-scroll-container");
+  if (scroller && scroller.scrollHeight > scroller.clientHeight + 20) {
+    const cRect = scroller.getBoundingClientRect();
+    const tRect = targetEl.getBoundingClientRect();
+    const destTop = Math.max(0, scroller.scrollTop + (tRect.top - cRect.top) - 64);
+    scroller.scrollTo({ top: destTop, behavior: "smooth" });
+  } else {
+    targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+  targetEl.classList.remove("flash-locate");
+  void targetEl.offsetWidth; // trigger reflow so repeated clicks re-flash!
+  targetEl.classList.add("flash-locate");
+  setTimeout(() => targetEl.classList.remove("flash-locate"), 2400);
+  return true;
+}
+
+// Global legacy helper & event delegation on `#reader-article` (survives annotation / Recheck DOM updates!)
+window.jumpToFig = function (figId) {
+  const article = document.getElementById("reader-article");
+  const target = findSmartFigureTarget(article, figId, figId);
+  if (target) scrollReaderToElement(target);
+  return false;
+};
+
+document.addEventListener("DOMContentLoaded", () => {
+  const article = document.getElementById("reader-article");
+  if (!article) return;
+  article.addEventListener("click", e => {
+    const link = e.target.closest('a[href^="#"], a.fig-ref, a.fig-ref-pill');
+    if (!link || !article.contains(link)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const href = link.getAttribute("href") || "";
+    const target = findSmartFigureTarget(article, href, link.textContent || "");
+    if (target) {
+      scrollReaderToElement(target);
+    } else {
+      // Show subtle non-blocking toast instead of silently doing nothing!
+      let toast = document.getElementById("fig-jump-toast");
+      if (!toast) {
+        toast = document.createElement("div");
+        toast.id = "fig-jump-toast";
+        toast.style.cssText = "position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#1e293b;color:#fff;padding:9px 18px;border-radius:999px;font-size:0.85rem;z-index:5000;box-shadow:0 8px 24px rgba(0,0,0,0.22);transition:opacity 0.25s;";
+        document.body.appendChild(toast);
+      }
+      toast.textContent = `📌 当前正文未单独嵌入「${(link.textContent || href).trim()}」（若为补充图表请上传 Supplementary PDF 或使用 Recheck 补抓）`;
+      toast.style.opacity = "1";
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => { toast.style.opacity = "0"; }, 2600);
+    }
+  });
+});
 
 function renderReaderTOC() {
   const toc = document.getElementById("reader-toc-list");

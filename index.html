@@ -31,6 +31,7 @@
 
       <div class="view-tabs">
         <button id="tab-btn-library" class="view-tab active">🗂️ 文献管理库 (Zotero)</button>
+        <button id="tab-btn-graph" class="view-tab">🕸️ 文献关联图谱</button>
         <button id="tab-btn-reader" class="view-tab" disabled>📖 沉浸精读与 AI 伴读</button>
       </div>
     </div>
@@ -106,10 +107,13 @@
           <span>🔍</span>
           <input type="text" id="library-search" placeholder="检索论文标题（中/英）、作者、期刊、年份、DOI 或标签..." />
         </div>
-        <div class="toolbar-controls">
+        <div class="toolbar-controls" style="display:flex;align-items:center;gap:8px;">
+          <button id="btn-toolbar-sync-citations" class="btn btn-outline btn-sm" title="联网检索 Crossref / OpenAlex 引文图谱，自动计算文库内文献互相引用关系">🔄 同步引文关联</button>
+          <button id="btn-toolbar-open-graph" class="btn btn-outline btn-sm" title="打开文献库全局引用关系网络图">🕸️ 关联图谱</button>
           <select id="library-sort" class="select-sm">
             <option value="added_desc">按添加时间（最新优先）</option>
             <option value="year_desc">按发表年份（最新优先）</option>
+            <option value="cited_desc">按文库内被引次数排序</option>
             <option value="journal_asc">按期刊名称排序</option>
             <option value="title_asc">按标题字母排序</option>
           </select>
@@ -122,12 +126,13 @@
           <thead>
             <tr>
               <th style="width:36px">★</th>
-              <th>论文标题（中文精译 / 英文原题）</th>
-              <th style="width:180px">作者</th>
-              <th style="width:115px">期刊</th>
-              <th style="width:66px">年份</th>
-              <th style="width:120px">图表 / 补充</th>
-              <th style="width:74px">批注</th>
+              <th>论文标题（中文精译 / 英文原题 · 右击查看引用关联）</th>
+              <th style="width:170px">作者</th>
+              <th style="width:110px">期刊</th>
+              <th style="width:62px">年份</th>
+              <th style="width:94px" title="蓝色方块深浅 = 引用文库内文献数；红色方块深浅 = 被文库内文献引用数（点击或右击查看详情）">关联(引/被引)</th>
+              <th style="width:112px">图表 / 补充</th>
+              <th style="width:66px">批注</th>
               <th style="width:105px">操作</th>
             </tr>
           </thead>
@@ -766,6 +771,94 @@
   </div>
 
   <!-- ===================================================================== -->
+  <!-- VIEW 3: INTERACTIVE CITATION NETWORK GRAPH                            -->
+  <!-- ===================================================================== -->
+  <section id="view-graph" class="workspace-view">
+    <main class="graph-canvas-pane">
+      <div class="graph-top-toolbar">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button id="btn-graph-back-lib" class="btn btn-outline btn-sm">← 返回文献库</button>
+          <select id="graph-collection-filter" class="select-sm" title="按专题分类文件夹筛选图谱节点"></select>
+          <button id="btn-graph-sync" class="btn btn-primary btn-sm">🔄 联网同步精准引文关系</button>
+          <button id="btn-graph-fit" class="btn btn-outline btn-sm">🎯 居中复位</button>
+          <span id="graph-sync-status" class="text-muted" style="font-size:0.81rem;"></span>
+        </div>
+        <div class="graph-legend">
+          <span class="legend-item"><span class="heat-sq heat-blue-demo">引</span> 蓝色越深 = 引用库内文献越多</span>
+          <span class="legend-item"><span class="heat-sq heat-red-demo">被</span> 红色越深 = 被库内文献引用越多</span>
+          <span class="legend-item">➔ 箭头方向：<strong>施引文献 ──▶ 被引文献</strong>（滚轮缩放 · 拖拽平移 · 单击高亮 · 双击精读）</span>
+        </div>
+      </div>
+
+      <div id="graph-svg-stage" class="graph-svg-stage">
+        <svg id="citation-graph-svg" width="100%" height="100%"></svg>
+      </div>
+    </main>
+
+    <aside class="graph-side-inspector" id="graph-side-inspector">
+      <div class="pane-section-header">
+        <span>🔗 节点引文关联详情</span>
+      </div>
+      <div id="graph-inspector-body" class="graph-inspector-body">
+        <p class="text-muted" style="font-size:0.86rem;line-height:1.7;">
+          单击左侧图谱中的任意文献节点，可高亮其上下游引文链路并在此查看<strong>「引用了哪些库内文献」</strong>与<strong>「被哪些库内文献引用」</strong>。
+        </p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- RIGHT-CLICK CONTEXT MENU FOR ZOTERO LIBRARY ROWS -->
+  <div id="library-row-ctx-menu" class="bilingual-ctx-menu hidden">
+    <button id="lib-ctx-relations" class="ctx-item ctx-item-primary">🔗 查看文献引用关联（被引 / 引用）</button>
+    <button id="lib-ctx-graph" class="ctx-item">🕸️ 在文献关联图谱中定位</button>
+    <div class="ctx-sep"></div>
+    <button id="lib-ctx-read" class="ctx-item">📖 打开沉浸精读与批注</button>
+    <button id="lib-ctx-delete" class="ctx-item" style="color:#dc2626;">🗑️ 从文献库删除</button>
+  </div>
+
+  <!-- MODAL 8: SINGLE-PAPER CITATION RELATIONS (CITES & CITED-BY IN LIBRARY) -->
+  <div id="modal-paper-relations" class="modal-backdrop hidden">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h3>🔗 文献库内引用与被引关联详情</h3>
+        <button class="modal-close" data-close="modal-paper-relations">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="rel-target-header" class="rel-target-header"></div>
+
+        <div class="rel-two-cols">
+          <div class="rel-col-box rel-col-red">
+            <div class="rel-col-title">
+              <span>🔴 被文库中哪些文献引用（Cited By）</span>
+              <span id="rel-citedby-count" class="count-pill">0</span>
+            </div>
+            <div id="rel-citedby-list" class="rel-paper-list"></div>
+          </div>
+
+          <div class="rel-col-box rel-col-blue">
+            <div class="rel-col-title">
+              <span>🔵 引用了文库中哪些文献（References）</span>
+              <span id="rel-cites-count" class="count-pill">0</span>
+            </div>
+            <div id="rel-cites-list" class="rel-paper-list"></div>
+          </div>
+        </div>
+
+        <div class="rel-manual-bar">
+          <strong style="font-size:0.83rem;white-space:nowrap;">➕ 手动补充关联：</strong>
+          <select id="rel-manual-direction" class="select-sm">
+            <option value="cites">当前文献「引用了」➔</option>
+            <option value="cited_by">当前文献「被引用自」⬅</option>
+          </select>
+          <select id="rel-manual-other-select" class="insp-input" style="flex:1;padding:5px 8px;"></select>
+          <button id="btn-rel-add-manual" class="btn btn-outline btn-sm" style="white-space:nowrap;">添加关联</button>
+          <button id="btn-rel-open-in-graph" class="btn btn-primary btn-sm" style="white-space:nowrap;">🕸️ 在关联图谱中查看</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
   <!-- LIGHTBOX FOR HIGH-RES FIGURE INSPECTION                               -->
   <!-- ===================================================================== -->
   <div id="lightbox" class="lightbox hidden">
@@ -778,6 +871,7 @@
   <script src="./pdf_client_parser.js"></script>
   <script src="./metadata_lookup.js"></script>
   <script src="./app.js"></script>
+  <script src="./citation_graph.js"></script>
   <script src="./recheck.js"></script>
 </body>
 </html>
