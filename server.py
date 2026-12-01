@@ -11,9 +11,11 @@ FastAPI Backend for SciLit Studio (博士生文献精译与汇报工作台)
 
 import os
 import re
+import sys
 import json
 import uuid
 import shutil
+import asyncio
 import subprocess
 from datetime import datetime, timezone
 from typing import Optional
@@ -21,18 +23,14 @@ from typing import Optional
 from fastapi import FastAPI, UploadFile, File, HTTPException, Body, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, FileResponse, JSONResponse, Response
-from fastapi.staticfiles import StaticFiles
-import pymupdf
 
 from backend.auth import AuthStore, get_lan_urls
-from backend.pdf_parser import parse_paper_pdf
 from backend.ai_providers import (
     PROVIDER_DEFAULTS,
     get_antigravity_connection_info,
     stream_via_local_antigravity,
     stream_via_external_provider,
 )
-from backend.seed_importer import build_seed_library
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 LIBRARY_DIR = os.path.join(ROOT_DIR, "library")
@@ -41,6 +39,22 @@ RUNTIME_FILE = os.path.join(ROOT_DIR, ".agy_runtime.json")
 
 os.makedirs(LIBRARY_DIR, exist_ok=True)
 auth_store = AuthStore(ROOT_DIR)
+
+
+async def _run_pdf_worker(payload: dict, binary_stdout: bool = False):
+    """Run heavy MuPDF/Pillow work in a short-lived subprocess so 100% of C++ RAM is freed upon exit."""
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "backend.pdf_worker",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        cwd=ROOT_DIR,
+    )
+    out, err = await proc.communicate(json.dumps(payload).encode("utf-8"))
+    if proc.returncode != 0:
+        msg = err.decode("utf-8", errors="ignore").strip() or "PDF 处理失败"
+        raise HTTPException(status_code=400 if proc.returncode == 2 else 500, detail=msg)
+    return out if binary_stdout else json.loads(out.decode("utf-8"))
 
 
 def _persist_antigravity_env():
@@ -66,6 +80,7 @@ def _persist_antigravity_env():
 _persist_antigravity_env()
 if not os.path.exists(CATALOG_PATH):
     try:
+        from backend.seed_importer import build_seed_library
         build_seed_library(ROOT_DIR)
     except Exception as e:
         print("Seed import warning:", e)
@@ -374,12 +389,17 @@ async def api_upload_and_parse(
                 "rel_path": f"{prefix}/{paper_id}/movies/{safe_mname}",
             })
 
-    parsed = parse_paper_pdf(
-        pdf_path=main_pdf_path,
-        output_dir=pdir,
-        supp_pdf_paths=supp_paths,
-        movie_files=movie_records,
-    )
+    raw_json_path = os.path.join(pdir, "parsed_raw.json")
+    await _run_pdf_worker({
+        "cmd": "parse",
+        "pdf_path": main_pdf_path,
+        "output_dir": pdir,
+        "supp_pdf_paths": supp_paths,
+        "movie_files": movie_records,
+        "out_json": raw_json_path,
+    })
+    with open(raw_json_path, "r", encoding="utf-8") as rf:
+        parsed = json.load(rf)
 
     if parsed.get("graphical_abstract") and parsed["graphical_abstract"].get("image"):
         parsed["graphical_abstract"]["image"] = f"{prefix}/{paper_id}/{parsed['graphical_abstract']['image']}"
@@ -390,7 +410,7 @@ async def api_upload_and_parse(
         if sfig.get("image"):
             sfig["image"] = f"{prefix}/{paper_id}/{sfig['image']}"
 
-    with open(os.path.join(pdir, "parsed_raw.json"), "w", encoding="utf-8") as rf:
+    with open(raw_json_path, "w", encoding="utf-8") as rf:
         json.dump(parsed, rf, ensure_ascii=False, indent=2)
 
     return {"paper_id": paper_id, "parsed": parsed}
@@ -481,9 +501,8 @@ async def api_get_recheck_sources(paper_id: str, request: Request):
     page_count = 0
     if has_pdf:
         try:
-            doc = pymupdf.open(pdf_path)
-            page_count = len(doc)
-            doc.close()
+            res = await _run_pdf_worker({"cmd": "page_count", "pdf_path": pdf_path})
+            page_count = res.get("page_count", 0)
         except Exception:
             has_pdf = False
     parsed_raw = None
@@ -509,10 +528,8 @@ async def api_attach_pdf_for_recheck(paper_id: str, request: Request, pdf_file: 
     pdf_path = os.path.join(pdir, "source.pdf")
     with open(pdf_path, "wb") as f:
         f.write(await pdf_file.read())
-    doc = pymupdf.open(pdf_path)
-    pc = len(doc)
-    doc.close()
-    return {"ok": True, "page_count": pc}
+    res = await _run_pdf_worker({"cmd": "page_count", "pdf_path": pdf_path})
+    return {"ok": True, "page_count": res.get("page_count", 0)}
 
 
 @app.get("/api/library/{paper_id}/pdf-page/{page_num}")
@@ -522,13 +539,10 @@ async def api_render_pdf_page(paper_id: str, page_num: int, request: Request, dp
     pdf_path = os.path.join(_safe_join(lib_dir, paper_id), "source.pdf")
     if not os.path.exists(pdf_path):
         raise HTTPException(status_code=404, detail="服务端未找到原始 source.pdf，请在弹窗中选择本地原 PDF 文件。")
-    doc = pymupdf.open(pdf_path)
-    if page_num < 1 or page_num > len(doc):
-        doc.close()
-        raise HTTPException(status_code=400, detail="页码超出范围")
-    pix = doc[page_num - 1].get_pixmap(dpi=min(300, max(96, dpi)))
-    png_bytes = pix.tobytes("png")
-    doc.close()
+    png_bytes = await _run_pdf_worker(
+        {"cmd": "render_page", "pdf_path": pdf_path, "page_num": page_num, "dpi": dpi},
+        binary_stdout=True,
+    )
     return Response(content=png_bytes, media_type="image/png")
 
 
@@ -546,23 +560,18 @@ async def api_recrop_figure(paper_id: str, request: Request, payload: dict = Bod
     fig_id = re.sub(r"[^a-zA-Z0-9_\-]+", "_", str(payload.get("fig_id", "fig")))
     dpi = int(payload.get("dpi", 240))
 
-    doc = pymupdf.open(pdf_path)
-    if page_num < 1 or page_num > len(doc):
-        doc.close()
-        raise HTTPException(status_code=400, detail="页码超出范围")
-    page = doc[page_num - 1]
-    pw, ph = page.rect.width, page.rect.height
-    x0 = max(0.0, min(pw - 10, norm[0] * pw))
-    y0 = max(0.0, min(ph - 10, norm[1] * ph))
-    x1 = max(x0 + 20, min(pw, norm[2] * pw))
-    y1 = max(y0 + 20, min(ph, norm[3] * ph))
-    pix = page.get_pixmap(clip=pymupdf.Rect(x0, y0, x1, y1), dpi=dpi)
     images_dir = os.path.join(pdir, "images")
     os.makedirs(images_dir, exist_ok=True)
     fname = f"{fig_id}_recheck_{uuid.uuid4().hex[:5]}.png"
     out_path = os.path.join(images_dir, fname)
-    pix.save(out_path)
-    doc.close()
+    await _run_pdf_worker({
+        "cmd": "recrop",
+        "pdf_path": pdf_path,
+        "page_num": page_num,
+        "norm_rect": norm,
+        "dpi": dpi,
+        "out_path": out_path,
+    })
     return {"ok": True, "image_url": f"{prefix}/{paper_id}/images/{fname}"}
 
 

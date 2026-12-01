@@ -14,7 +14,6 @@ import urllib.request
 import urllib.error
 from typing import AsyncGenerator
 
-import requests
 
 
 ANTIGRAVITY_MODEL_OPTIONS = [
@@ -351,7 +350,7 @@ async def stream_via_external_provider(
             "generationConfig": {"temperature": 0.2},
         }
         resp = await asyncio.to_thread(
-            lambda: requests.post(url, json=payload, stream=True, timeout=180)
+            lambda: __import__("requests").post(url, json=payload, stream=True, timeout=180)
         )
         if resp.status_code != 200:
             raise RuntimeError(f"Gemini API 错误 ({resp.status_code}): {resp.text[:300]}")
@@ -387,7 +386,7 @@ async def stream_via_external_provider(
             "stream": True,
         }
         resp = await asyncio.to_thread(
-            lambda: requests.post(url, headers=headers, json=payload, stream=True, timeout=180)
+            lambda: __import__("requests").post(url, headers=headers, json=payload, stream=True, timeout=180)
         )
         if resp.status_code != 200:
             raise RuntimeError(f"Claude API 错误 ({resp.status_code}): {resp.text[:300]}")
@@ -420,7 +419,7 @@ async def stream_via_external_provider(
         "stream": True,
     }
     resp = await asyncio.to_thread(
-        lambda: requests.post(url, headers=headers, json=payload, stream=True, timeout=180)
+        lambda: __import__("requests").post(url, headers=headers, json=payload, stream=True, timeout=180)
     )
     if resp.status_code != 200:
         raise RuntimeError(f"AI 接口错误 ({resp.status_code}): {resp.text[:300]}")
