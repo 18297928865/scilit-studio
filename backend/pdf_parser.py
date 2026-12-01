@@ -41,9 +41,8 @@ MAIN_FIG_CAPTION_START = re.compile(
 )
 
 SUPP_FIG_CAPTION_START = re.compile(
-    r"^(?:Figure\s*S\d+|Fig\.\s*S\d+|Supplemental\s+Figure\s*S?\d+|"
-    r"Supplementary\s+Figure\s*S?\d+|Supplementary\s+Fig\.\s*S?\d+|"
-    r"Extended\s+Data\s+Fig(?:ure|\.)?\s*\d+)\s*[\.\:\|]?\s*(.*)",
+    r"^((?:Figure|Fig\.?)\s*S\d+|(?:Supplemental|Supplementary)\s+Fig(?:ure|\.)?\s*S?\d+|"
+    r"Extended\s+Data\s+Fig(?:ure|\.)?\s*\d+)(?:\s*[\.\:\|\-\u2013\u2014]|\s+[A-Z])\s*(.*)",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -83,6 +82,47 @@ def normalize_supp_id(raw_label: str) -> str:
     return f"fig-S{num}", f"Figure S{num}"
 
 
+def _collect_page_graphic_rects(page: pymupdf.Page) -> tuple[list[tuple], int, int]:
+    """Return `(graphic_rects, bitmap_count, drawing_count)` for meaningful figure graphics on `page`."""
+    pw, ph = page.rect.width, page.rect.height
+    graphic_rects = []
+    bitmap_count = 0
+    drawing_count = 0
+    try:
+        for info in page.get_image_info(xrefs=True):
+            bx0, by0, bx1, by1 = info["bbox"]
+            if (bx1 - bx0) > 24 and (by1 - by0) > 24 and by0 < ph - 38:
+                graphic_rects.append((bx0, by0, bx1, by1))
+                bitmap_count += 1
+    except Exception:
+        pass
+
+    try:
+        for d in page.get_drawings():
+            r = d.get("rect")
+            if r and (r.width > 14 or r.height > 14) and r.y0 > 32 and r.y1 < ph - 36:
+                if not (r.width > pw * 0.90 and r.height < 5):  # skip thin running header/footer rules
+                    graphic_rects.append((r.x0, r.y0, r.x1, r.y1))
+                    drawing_count += 1
+    except Exception:
+        pass
+
+    return graphic_rects, bitmap_count, drawing_count
+
+
+def _page_has_graphics(page: pymupdf.Page) -> bool:
+    rects, bm_cnt, dr_cnt = _collect_page_graphic_rects(page)
+    if bm_cnt >= 1:
+        return True
+    if dr_cnt >= 4:
+        return True
+    # Also accept 1+ large drawing box (e.g. Venn diagram / schematic)
+    for x0, y0, x1, y1 in rects:
+        if (x1 - x0) >= 80 and (y1 - y0) >= 60:
+            return True
+    return False
+
+
 def _crop_figure_on_page(
     page: pymupdf.Page,
     caption_bbox: tuple | None,
@@ -90,8 +130,8 @@ def _crop_figure_on_page(
     dpi: int = 200,
 ) -> bool:
     """
-     Intelligently determine the graphic region on `page` associated with `caption_bbox`
-    and save a clean 200-DPI PNG to `out_path`.
+    Intelligently determine the graphic region on `page` associated with `caption_bbox`
+    and save a clean 200-DPI PNG to `out_path`. Returns False if no real figure graphics exist.
     """
     pw, ph = page.rect.width, page.rect.height
     top_margin = 48.0 if ph > 650 else 24.0
@@ -99,53 +139,30 @@ def _crop_figure_on_page(
     left_margin = max(28.0, pw * 0.055)
     right_limit = min(pw - 28.0, pw * 0.945)
 
-    # Collect BOTH bitmap image bounding boxes AND vector drawing boxes (e.g. bar charts/schematics next to blot/microscopy panels!)
-    graphic_rects = []
-    try:
-        for info in page.get_image_info(xrefs=True):
-            bx0, by0, bx1, by1 = info["bbox"]
-            if (bx1 - bx0) > 24 and (by1 - by0) > 24 and by0 < ph - 38:
-                graphic_rects.append((bx0, by0, bx1, by1))
-    except Exception:
-        pass
-
-    try:
-        for d in page.get_drawings():
-            r = d.get("rect")
-            if r and (r.width > 18 or r.height > 18) and r.y0 > 32 and r.y1 < ph - 36:
-                if not (r.width > pw * 0.90 and r.height < 5):  # skip thin running header/footer rules
-                    graphic_rects.append((r.x0, r.y0, r.x1, r.y1))
-    except Exception:
-        pass
+    graphic_rects, _, _ = _collect_page_graphic_rects(page)
+    if not graphic_rects:
+        return False
 
     if caption_bbox:
         cx0, cy0, cx1, cy1 = caption_bbox
-        # Case A: Caption is in lower portion of page -> figure is above caption (span full page width so side subpanels/labels are never clipped!)
-        if cy0 > ph * 0.28:
-            above_rects = [r for r in graphic_rects if r[1] < cy0 - 2]
-            if above_rects:
-                y0 = max(top_margin, min(r[1] for r in above_rects) - 24)
-            else:
-                y0 = top_margin
+        above_rects = [r for r in graphic_rects if r[1] < cy0 - 2]
+        below_rects = [r for r in graphic_rects if r[3] > cy1 + 2]
+        # Prefer whichever side of the caption actually contains the graphics
+        if above_rects and (cy0 > ph * 0.25 or not below_rects):
+            y0 = max(top_margin, min(r[1] for r in above_rects) - 24)
             x0, x1 = max(20.0, left_margin - 8), min(pw - 20.0, right_limit + 8)
             y1 = max(y0 + 90, cy0 - 4)
-        else:
-            # Caption near top -> figure is below caption
-            below_rects = [r for r in graphic_rects if r[3] > cy1 + 2]
+        elif below_rects:
             y0 = max(top_margin, cy1 + 4)
-            if below_rects:
-                y1 = min(bottom_limit, max(r[3] for r in below_rects) + 22)
-            else:
-                y1 = bottom_limit
+            y1 = min(bottom_limit, max(r[3] for r in below_rects) + 22)
             x0, x1 = max(20.0, left_margin - 8), min(pw - 20.0, right_limit + 8)
-    else:
-        if not graphic_rects:
-            x0, y0, x1, y1 = left_margin, top_margin, right_limit, bottom_limit
         else:
-            x0 = max(20.0, left_margin - 8)
-            y0 = max(top_margin, min(r[1] for r in graphic_rects) - 22)
-            x1 = min(pw - 20.0, right_limit + 8)
-            y1 = min(bottom_limit, max(r[3] for r in graphic_rects) + 22)
+            return False
+    else:
+        x0 = max(20.0, left_margin - 8)
+        y0 = max(top_margin, min(r[1] for r in graphic_rects) - 22)
+        x1 = min(pw - 20.0, right_limit + 8)
+        y1 = min(bottom_limit, max(r[3] for r in graphic_rects) + 22)
 
     if (y1 - y0) < 60 or (x1 - x0) < 80:
         return False
@@ -316,57 +333,94 @@ def parse_paper_pdf(
             short_label_count >= 10 and sum(len(b[4]) for b in ordered_blocks if len(b[4]) >= 80) < 900
         )
 
-        # Handle "(legend on next page)" figure plates that have NO caption text on this page itself!
-        if is_figure_plate_page and not has_fig_caption_on_page:
+        page_has_gfx = _page_has_graphics(page)
+        long_text_chars = sum(len(b[4]) for b in ordered_blocks if len(b[4]) >= 80)
+
+        # Handle standalone Figure plate pages (either explicit "legend on next page" OR graphic-heavy page with little text and no caption!)
+        if not has_fig_caption_on_page and page_has_gfx:
             joined_lower = raw_page_txt.lower()
-            if "legend on next page" in joined_lower:
-                # Save temporary plate crop to link to the next page's Figure caption!
+            if "legend on next page" in joined_lower or long_text_chars < 350:
                 plate_tmp = os.path.join(images_dir, f"_plate_p{pno+1}.png")
-                if _crop_figure_on_page(page, (45, ph - 52, pw - 45, ph - 38), plate_tmp):
-                    pending_caption_target = {"pending_plate_image": f"images/_plate_p{pno+1}.png", "plate_file": plate_tmp, "page": pno + 1}
+                if _crop_figure_on_page(page, None, plate_tmp):
+                    pending_caption_target = {
+                        "pending_plate_image": f"images/_plate_p{pno+1}.png",
+                        "plate_file": plate_tmp,
+                        "page": pno + 1,
+                    }
+                if is_figure_plate_page or long_text_chars < 350:
+                    continue
+
+        if is_figure_plate_page and not has_fig_caption_on_page:
             continue
 
         for x0, y0, x1, y1, txt in ordered_blocks:
             first_line = txt.split("\n", 1)[0].strip()
 
-            # A) Check if this block starts a Supplementary Figure Caption
+            # A) Check if this block starts a Supplementary / Extended Data Figure Caption
             supp_m = SUPP_FIG_CAPTION_START.match(txt)
-            if supp_m and len(txt) > 35:
-                in_supp_section = True
-                in_skip_section = False
-                label_part = txt.split(".", 1)[0] if "." in txt[:35] else first_line[:25]
+            has_pending_plate = isinstance(pending_caption_target, dict) and "pending_plate_image" in pending_caption_target
+            if supp_m and len(txt) > 35 and (page_has_gfx or has_pending_plate):
+                label_part = supp_m.group(1).strip()
                 s_id, s_label = normalize_supp_id(label_part)
                 img_rel = f"images/{s_id.replace('-', '')}.png"
                 img_abs = os.path.join(output_dir, img_rel)
-                if isinstance(pending_caption_target, dict) and "pending_plate_image" in pending_caption_target:
+                cropped_ok = False
+                if has_pending_plate and not page_has_gfx:
                     os.replace(pending_caption_target["plate_file"], img_abs)
+                    fig_page = pending_caption_target["page"]
+                    cropped_ok = True
+                    pending_caption_target = None
                 else:
-                    _crop_figure_on_page(page, (x0, y0, x1, y1), img_abs)
+                    cropped_ok = _crop_figure_on_page(page, (x0, y0, x1, y1), img_abs)
+                    fig_page = pno + 1
+                    if not cropped_ok and has_pending_plate:
+                        os.replace(pending_caption_target["plate_file"], img_abs)
+                        fig_page = pending_caption_target["page"]
+                        cropped_ok = True
+                        pending_caption_target = None
 
                 clean_cap = re.sub(r"\(legend continued on next page\)", "", txt, flags=re.IGNORECASE).strip()
-                fig_entry = {
-                    "id": s_id,
-                    "label": s_label,
-                    "image": img_rel if os.path.exists(img_abs) else None,
-                    "caption_en": clean_cap,
-                    "page": pno + 1,
-                }
-                seen_supp_figs[s_id] = fig_entry
-                supp_figures.append(fig_entry)
-                pending_caption_target = fig_entry if "continued on next page" in txt.lower() else None
+                if s_id not in seen_supp_figs:
+                    fig_entry = {
+                        "id": s_id,
+                        "label": s_label,
+                        "image": img_rel if (cropped_ok and os.path.exists(img_abs)) else None,
+                        "caption_en": clean_cap,
+                        "page": fig_page,
+                    }
+                    seen_supp_figs[s_id] = fig_entry
+                    supp_figures.append(fig_entry)
+                else:
+                    if not seen_supp_figs[s_id].get("image") and cropped_ok and os.path.exists(img_abs):
+                        seen_supp_figs[s_id]["image"] = img_rel
+                        seen_supp_figs[s_id]["page"] = fig_page
+                    seen_supp_figs[s_id]["caption_en"] += "\n" + clean_cap
+                pending_caption_target = seen_supp_figs[s_id] if "continued on next page" in txt.lower() else None
                 continue
 
-            # B) Check if this block starts a Main Figure Caption
+            # B) Check if this block starts a Main Figure Caption (must have graphics on this page or pending plate!)
             main_m = MAIN_FIG_CAPTION_START.match(txt)
-            if main_m and not in_supp_section and len(txt) > 35:
+            if main_m and not in_supp_section and len(txt) > 35 and (page_has_gfx or has_pending_plate):
                 f_num = main_m.group(1)
                 f_id = f"fig-{f_num}"
                 img_rel = f"images/fig{f_num}.png"
                 img_abs = os.path.join(output_dir, img_rel)
-                if isinstance(pending_caption_target, dict) and "pending_plate_image" in pending_caption_target:
-                    os.replace(pending_caption_target["plate_file"], img_abs)
-                else:
-                    _crop_figure_on_page(page, (x0, y0, x1, y1), img_abs)
+                already_has_img = f_id in seen_main_figs and bool(seen_main_figs[f_id].get("image"))
+                cropped_ok = already_has_img
+                fig_page = seen_main_figs[f_id]["page"] if already_has_img else (pno + 1)
+                if not already_has_img:
+                    if has_pending_plate and not page_has_gfx:
+                        os.replace(pending_caption_target["plate_file"], img_abs)
+                        fig_page = pending_caption_target["page"]
+                        cropped_ok = True
+                        pending_caption_target = None
+                    else:
+                        cropped_ok = _crop_figure_on_page(page, (x0, y0, x1, y1), img_abs)
+                        if not cropped_ok and has_pending_plate:
+                            os.replace(pending_caption_target["plate_file"], img_abs)
+                            fig_page = pending_caption_target["page"]
+                            cropped_ok = True
+                            pending_caption_target = None
 
                 clean_cap = re.sub(r"\(legend continued on next page\)", "", txt, flags=re.IGNORECASE).strip()
                 if f_id not in seen_main_figs:
@@ -374,10 +428,10 @@ def parse_paper_pdf(
                         "id": f_id,
                         "num": f_num,
                         "label": f"Figure {f_num}",
-                        "image": img_rel if os.path.exists(img_abs) else None,
+                        "image": img_rel if (cropped_ok and os.path.exists(img_abs)) else None,
                         "caption_en": clean_cap,
                         "caption_zh": "",
-                        "page": pno + 1,
+                        "page": fig_page,
                     }
                     seen_main_figs[f_id] = fig_entry
                     main_figures.append(fig_entry)
