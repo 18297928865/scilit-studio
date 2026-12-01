@@ -180,7 +180,7 @@ class SciLitAIClient {
   }
 
   _settingsKey() {
-    const prof = localStorage.getItem("scilit_active_profile") || "default";
+    const prof = (window.scilitAuth && window.scilitAuth.getActiveProfileKey()) || localStorage.getItem("scilit_active_profile") || "default";
     return prof === "default" ? "scilit_ai_settings_v1" : `scilit_ai_settings_v1__${prof}`;
   }
 
@@ -203,7 +203,9 @@ class SciLitAIClient {
   }
 
   async probeEnvironment() {
-    if (location.protocol === "file:") {
+    this.settings = this.loadSettings();
+    const hasRemote = !!(window.scilitAuth && window.scilitAuth.getServerBase());
+    if (location.protocol === "file:" && !hasRemote) {
       this.serverOnline = false;
       this.antigravityReady = false;
       return;
@@ -211,13 +213,25 @@ class SciLitAIClient {
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 6000);
-      const res = await fetch("/api/status", { signal: ctrl.signal });
+      const res = window.scilitAuth
+        ? await window.scilitAuth.apiFetch("/api/status", { signal: ctrl.signal })
+        : await fetch("/api/status", { signal: ctrl.signal });
       clearTimeout(timer);
       if (res.ok) {
         const data = await res.json();
         this.serverOnline = !!data.local_backend;
         this.antigravityReady = !!(data.antigravity && data.antigravity.available);
         this.ghAvailable = !!data.gh_available;
+        if (window.scilitAuth) {
+          window.scilitAuth.lanUrls = data.lan_urls || [];
+          window.scilitAuth.hostAntigravityReady = !!(data.antigravity && data.antigravity.host_ready);
+          if (data.authenticated && data.user) {
+            window.scilitAuth.setSession(data.user, window.scilitAuth.token);
+          } else if (data.auth_required && !data.authenticated) {
+            // Token expired or not logged in on server
+            if (window.scilitAuth.token) window.scilitAuth.clearSession();
+          }
+        }
         if (data.antigravity?.model_options?.length) {
           const defaultGroupMap = Object.fromEntries(window.ANTIGRAVITY_DEFAULT_MODELS.map(m => [m.id, m.group]));
           window.AI_PROVIDERS_CATALOG.antigravity.modelOptions = data.antigravity.model_options.map(m => ({
@@ -227,13 +241,17 @@ class SciLitAIClient {
           }));
           window.AI_PROVIDERS_CATALOG.antigravity.models = data.antigravity.model_options.map(m => m.id);
         }
-        // If running on host machine with Antigravity ready and user hasn't explicitly overridden away from antigravity:
+        // If authenticated as host with Antigravity ready and user hasn't explicitly overridden away:
         if (this.antigravityReady && !localStorage.getItem("scilit_user_chose_external")) {
           this.settings.provider = "antigravity";
           const validIds = window.AI_PROVIDERS_CATALOG.antigravity.models;
           if (!this.settings.model || !validIds.includes(this.settings.model)) {
             this.settings.model = "gemini-4-carbon-medium";
           }
+        } else if (!this.antigravityReady && this.settings.provider === "antigravity") {
+          this.settings.provider = "deepseek";
+          this.settings.model = "deepseek-chat";
+          this.settings.baseUrl = "https://api.deepseek.com/v1";
         }
       }
     } catch (_) {
@@ -276,9 +294,10 @@ class SciLitAIClient {
   async stream({ systemPrompt, userPrompt, history = [], onDelta, signal }) {
     const cfg = this.getActiveConfig();
 
-    // Path 1: Local Server Proxy / Local Antigravity
+    // Path 1: Local / Remote Host Server Proxy / Host Antigravity
     if (this.serverOnline && (cfg.provider === "antigravity" || cfg.apiKey || cfg.provider === "ollama")) {
-      const resp = await fetch("/api/ai/stream", {
+      const fetchFn = window.scilitAuth ? window.scilitAuth.apiFetch.bind(window.scilitAuth) : fetch;
+      const resp = await fetchFn("/api/ai/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

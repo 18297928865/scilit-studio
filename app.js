@@ -8,9 +8,18 @@
  * 5. Dual-Mode Storage (Local FastAPI Disk + Browser IndexedDB) & Standalone HTML Export
  */
 
-/* ====================== Per-User Isolated IndexedDB & Profile Helper ====================== */
+/* ====================== Per-User Isolated IndexedDB & Auth Helper ====================== */
 function getActiveProfile() {
+  if (window.scilitAuth) return window.scilitAuth.getActiveProfileKey();
   return localStorage.getItem("scilit_active_profile") || "default";
+}
+
+function isServerSessionActive() {
+  return !!(window.scilitAI && window.scilitAI.serverOnline && window.scilitAuth && window.scilitAuth.isLoggedIn() && window.scilitAuth.token);
+}
+
+function apiFetch(path, options = {}) {
+  return window.scilitAuth ? window.scilitAuth.apiFetch(path, options) : fetch(path, options);
 }
 
 function getProfileDBName() {
@@ -155,11 +164,16 @@ document.addEventListener("DOMContentLoaded", async () => {
   await window.scilitAI.probeEnvironment();
   updateAIBadgeUI();
   bindTopBarAndModals();
+  bindAuthModalEvents();
   bindLibraryEvents();
   bindUploadAndDragDrop();
   bindReaderAndAnnotations();
+  bindBilingualRightClick();
   bindCopilotChat();
   await loadLibraryCatalog();
+  if (window.scilitAI.serverOnline && window.scilitAuth && !window.scilitAuth.isLoggedIn()) {
+    openAuthModal();
+  }
 });
 
 function initTheme() {
@@ -179,17 +193,23 @@ function initTheme() {
 
 function updateAIBadgeUI() {
   const ai = window.scilitAI;
+  const auth = window.scilitAuth;
   const cfg = ai.getActiveConfig();
   const dot = document.getElementById("ai-status-dot");
   const label = document.getElementById("ai-status-label");
   const profEl = document.getElementById("active-profile-name");
   if (profEl) {
-    const prof = getActiveProfile();
-    profEl.textContent = prof === "default" ? "默认个人空间" : prof;
+    if (auth && auth.isLoggedIn()) {
+      profEl.textContent = auth.isHost()
+        ? `⚡ ${auth.user.username} (本机特权)`
+        : `${auth.user.display_name || auth.user.username}`;
+    } else {
+      profEl.textContent = ai.serverOnline ? "点击登录" : "离线访客（点击登录）";
+    }
   }
   const pubSingleBtn = document.getElementById("insp-btn-publish-single");
   if (pubSingleBtn) {
-    pubSingleBtn.classList.toggle("hidden", !(ai.serverOnline && ai.ghAvailable && getActiveProfile() === "default"));
+    pubSingleBtn.classList.toggle("hidden", !(ai.serverOnline && ai.ghAvailable && auth && auth.isHost()));
   }
 
   if (cfg.provider === "antigravity" && ai.antigravityReady) {
@@ -198,6 +218,9 @@ function updateAIBadgeUI() {
   } else if (ai.isConfigured()) {
     dot.classList.add("online");
     label.textContent = `AI 已就绪: ${cfg.provider} (${cfg.model})`;
+  } else if (ai.serverOnline && auth && auth.hostAntigravityReady && !auth.isHost()) {
+    dot.classList.remove("online");
+    label.textContent = `登录 host 解锁本机 Antigravity`;
   } else {
     dot.classList.remove("online");
     label.textContent = `未配置 API Key（点击设置 AI）`;
@@ -217,15 +240,18 @@ function switchWorkspaceView(viewName) {
 /* ====================== Library Catalog Loading & Zotero UI ====================== */
 async function loadLibraryCatalog() {
   // Strict per-user isolation:
-  // - Online GitHub Pages visitors NEVER load any shared server/repo catalog — each browser only sees its own IndexedDB!
-  // - Even on localhost, only the owner's "default" profile reads the local disk library/!
+  // - Server mode: only authenticated users fetch their own isolated server library (`host` -> host library/, normal user -> users_data/<user>/library/)
+  // - Offline mode (GitHub Pages without remote server): each local account only sees its own IndexedDB!
   let serverPapers = [];
-  if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
+  if (isServerSessionActive()) {
     try {
-      const r = await fetch("/api/library");
+      const r = await apiFetch("/api/library");
       if (r.ok) {
         const d = await r.json();
         serverPapers = d.papers || [];
+      } else if (r.status === 401) {
+        window.scilitAuth?.clearSession();
+        updateAIBadgeUI();
       }
     } catch (_) {}
   }
@@ -494,9 +520,9 @@ async function persistMetaUpdate(paperId, updates) {
     Object.assign(localPaper, updates);
     await idbPut("papers", localPaper);
   }
-  if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
+  if (isServerSessionActive()) {
     try {
-      await fetch(`/api/library/${encodeURIComponent(paperId)}/meta`, {
+      await apiFetch(`/api/library/${encodeURIComponent(paperId)}/meta`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(updates)
@@ -617,10 +643,10 @@ function bindLibraryEvents() {
       const targetId = state.selectedPaperId;
       const existing = await loadFullPaperData(targetId) || state.catalog.find(x => x.id === targetId);
       let parsed = null;
-      if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
+      if (isServerSessionActive()) {
         const fd = new FormData();
         fd.append("main_pdf", file);
-        const r = await fetch("/api/upload-and-parse", { method: "POST", body: fd });
+        const r = await apiFetch("/api/upload-and-parse", { method: "POST", body: fd });
         if (!r.ok) throw new Error(await r.text());
         parsed = (await r.json()).parsed;
       } else {
@@ -705,8 +731,8 @@ function bindLibraryEvents() {
     const delId = state.selectedPaperId;
     await idbDelete("papers", delId);
     await idbDelete("annotations", delId);
-    if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
-      try { await fetch(`/api/library/${encodeURIComponent(delId)}`, { method: "DELETE" }); } catch (_) {}
+    if (isServerSessionActive()) {
+      try { await apiFetch(`/api/library/${encodeURIComponent(delId)}`, { method: "DELETE" }); } catch (_) {}
     } else {
       const deleted = JSON.parse(localStorage.getItem("scilit_deleted_ids__" + getActiveProfile()) || "[]");
       deleted.push(delId);
@@ -742,24 +768,9 @@ function bindTopBarAndModals() {
     if (e.key === "Escape") lb.classList.add("hidden");
   });
 
-  // Profile isolation switcher (for shared lab PCs) & Safe single-paper GitHub publisher
-  document.getElementById("btn-profile-switch")?.addEventListener("click", async () => {
-    const cur = getActiveProfile();
-    const next = prompt(
-      `🔒 个人隐私空间切换（适用于多人共用同一台电脑时完全隔离各自的文献库、批注和 API Key）\n\n当前空间：${cur === "default" ? "default (默认个人空间)" : cur}\n请输入要切换或新建的个人空间名称（输入 default 回到默认空间）：`,
-      cur
-    );
-    if (!next || !next.trim()) return;
-    const clean = next.trim();
-    localStorage.setItem("scilit_active_profile", clean);
-    window.scilitAI.settings = window.scilitAI.loadSettings();
-    state.customCollections = JSON.parse(localStorage.getItem(getCollectionsStorageKey()) || '["组会待汇报"]');
-    state.selectedPaperId = null;
-    state.currentPaper = null;
-    document.getElementById("tab-btn-reader").disabled = true;
-    switchWorkspaceView("library");
-    updateAIBadgeUI();
-    await loadLibraryCatalog();
+  // Multi-user Auth & Host Remote Access Modal trigger
+  document.getElementById("btn-profile-switch")?.addEventListener("click", () => {
+    openAuthModal();
   });
 
   document.getElementById("insp-btn-publish-single")?.addEventListener("click", async () => {
@@ -776,7 +787,7 @@ function bindTopBarAndModals() {
     btn.disabled = true;
     btn.textContent = "⏳ 发布中...";
     try {
-      const r = await fetch(`/api/library/${encodeURIComponent(state.selectedPaperId)}/publish-single`, {
+      const r = await apiFetch(`/api/library/${encodeURIComponent(state.selectedPaperId)}/publish-single`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ repo_name: repoName.trim() })
@@ -1074,9 +1085,9 @@ function renderStagedFilesUI() {
 /* ====================== Helper: Load & Save Full Paper Record ====================== */
 async function loadFullPaperData(paperId) {
   let paper = await idbGet("papers", paperId);
-  if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
+  if (isServerSessionActive()) {
     try {
-      const r = await fetch(`/api/library/${encodeURIComponent(paperId)}`);
+      const r = await apiFetch(`/api/library/${encodeURIComponent(paperId)}`);
       if (r.ok) {
         const d = await r.json();
         paper = d.paper || paper;
@@ -1088,9 +1099,9 @@ async function loadFullPaperData(paperId) {
 
 async function saveFullPaperRecord(paperRecord) {
   await idbPut("papers", paperRecord);
-  if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
+  if (isServerSessionActive()) {
     try {
-      await fetch(`/api/library/${encodeURIComponent(paperRecord.id)}/save`, {
+      await apiFetch(`/api/library/${encodeURIComponent(paperRecord.id)}/save`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(paperRecord)
@@ -1237,12 +1248,12 @@ async function ingestStagedFiles(translateImmediately = false) {
     let paperId = `paper-${Date.now().toString(36)}`;
     let parsed = null;
 
-    if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
+    if (isServerSessionActive()) {
       const fd = new FormData();
       fd.append("main_pdf", state.stagedMainPdf);
       for (const sf of state.stagedSuppPdfs) fd.append("supp_pdfs", sf);
       for (const mv of state.stagedMovies) fd.append("movies", mv);
-      const r = await fetch("/api/upload-and-parse", { method: "POST", body: fd, signal });
+      const r = await apiFetch("/api/upload-and-parse", { method: "POST", body: fd, signal });
       if (!r.ok) throw new Error(`PDF 解析错误: ${await r.text()}`);
       const resJson = await r.json();
       paperId = resJson.paper_id;
@@ -1499,6 +1510,8 @@ async function executeTranslationForRecord(paperRecord, { setProg, logBox, signa
     }
 
     let chunkHtml = `<section id="trans-chunk-${i}" class="translated-section">${renderMarkdownWithFigRefs(chunkZh)}`;
+    if (!Array.isArray(paperRecord.bilingual_pairs)) paperRecord.bilingual_pairs = [];
+    paperRecord.bilingual_pairs[i] = { idx: i, en: ck.text || "", zh: chunkZh || "" };
     for (const mf of mainFigs) {
       if (placedFigIds.has(mf.id)) continue;
       const figRe = new RegExp(`\\b(?:Figure|Fig\\.?|Figures|Figs\\.?)\\s*${mf.num}[A-Za-z]?\\b`, "i");
@@ -1588,9 +1601,9 @@ async function openPaperInReader(paperId, preferredLang = null) {
   let anns = (await idbGet("annotations", paperId))?.annotations || null;
   let chat = (await idbGet("chats", paperId))?.chat_history || null;
 
-  if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
+  if (isServerSessionActive()) {
     try {
-      const r = await fetch(`/api/library/${encodeURIComponent(paperId)}`);
+      const r = await apiFetch(`/api/library/${encodeURIComponent(paperId)}`);
       if (r.ok) {
         const d = await r.json();
         paper = d.paper || paper;
@@ -1711,6 +1724,16 @@ function renderReaderArticle() {
   }
 
   article.innerHTML = html;
+
+  // Rewrite protected library asset URLs (`library/...`, `user-library/...`) for remote host & token auth
+  if (window.scilitAuth) {
+    article.querySelectorAll("img[src], video[src], source[src]").forEach(el => {
+      const rawSrc = el.getAttribute("src") || "";
+      if (rawSrc.startsWith("library/") || rawSrc.startsWith("user-library/")) {
+        el.setAttribute("src", window.scilitAuth.assetUrl(rawSrc));
+      }
+    });
+  }
 
   // Assign deterministic `data-block-id` to every annotatable text block
   const blocks = article.querySelectorAll("p, li, figcaption, h1, h2, h3, h4, td");
@@ -2001,9 +2024,9 @@ async function persistAnnotations() {
   if (!state.currentPaper) return;
   const pid = state.currentPaper.id;
   await idbPut("annotations", { paper_id: pid, annotations: state.annotations });
-  if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
+  if (isServerSessionActive()) {
     try {
-      await fetch(`/api/library/${encodeURIComponent(pid)}/annotations`, {
+      await apiFetch(`/api/library/${encodeURIComponent(pid)}/annotations`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ annotations: state.annotations })
@@ -2333,9 +2356,9 @@ async function persistChatHistory() {
   if (!state.currentPaper) return;
   const pid = state.currentPaper.id;
   await idbPut("chats", { paper_id: pid, chat_history: state.chatHistory });
-  if (window.scilitAI.serverOnline && getActiveProfile() === "default") {
+  if (isServerSessionActive()) {
     try {
-      await fetch(`/api/library/${encodeURIComponent(pid)}/chat-history`, {
+      await apiFetch(`/api/library/${encodeURIComponent(pid)}/chat-history`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ chat_history: state.chatHistory })
@@ -2347,8 +2370,8 @@ async function persistChatHistory() {
 /* ====================== Export Standalone Self-Contained HTML ====================== */
 async function exportStandalonePaperHtml(paperId) {
   let paper = state.currentPaper?.id === paperId ? state.currentPaper : await idbGet("papers", paperId);
-  if (!paper && window.scilitAI.serverOnline) {
-    const r = await fetch(`/api/library/${encodeURIComponent(paperId)}`);
+  if (!paper && isServerSessionActive()) {
+    const r = await apiFetch(`/api/library/${encodeURIComponent(paperId)}`);
     if (r.ok) paper = (await r.json()).paper;
   }
   if (!paper) {
@@ -2415,4 +2438,580 @@ async function exportStandalonePaperHtml(paperId) {
   a.download = `${paper.id}-translated.html`;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+
+/* ====================== Multi-User Auth & Host Remote Access Modal ====================== */
+function openAuthModal() {
+  const modal = document.getElementById("modal-auth");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  refreshAuthModalUI();
+}
+
+function refreshAuthModalUI(forceForms = false) {
+  const auth = window.scilitAuth;
+  const ai = window.scilitAI;
+  const urlInput = document.getElementById("auth-server-url-input");
+  const statusPill = document.getElementById("auth-server-status-pill");
+  const lanBox = document.getElementById("auth-lan-urls-box");
+  const formsPanel = document.getElementById("auth-forms-panel");
+  const loggedPanel = document.getElementById("auth-logged-in-panel");
+  const errLogin = document.getElementById("auth-login-err");
+  const errReg = document.getElementById("auth-reg-err");
+  if (errLogin) errLogin.classList.add("hidden");
+  if (errReg) errReg.classList.add("hidden");
+
+  if (urlInput) urlInput.value = auth.getServerBase();
+  if (statusPill) {
+    if (ai.serverOnline) {
+      statusPill.textContent = auth.getServerBase() ? "🟢 已连接远程本机服务" : "🟢 已连接本地服务";
+      statusPill.className = "auth-pill auth-pill-online";
+    } else {
+      statusPill.textContent = "⚪ 离线模式（浏览器本地账号）";
+      statusPill.className = "auth-pill";
+    }
+  }
+
+  if (lanBox) {
+    if (ai.serverOnline && auth.lanUrls && auth.lanUrls.length > 0) {
+      lanBox.classList.remove("hidden");
+      lanBox.innerHTML =
+        `📡 <strong>跨设备访问本机地址（同 Wi-Fi / 局域网直接打开，或填到其他设备的上方输入框）：</strong><br/>` +
+        auth.lanUrls.map(u => `<code>${escapeHtml(u)}</code>`).join(" &nbsp; ") +
+        `<br/><span>外网访问可将本机 <code>8765</code> 端口通过 Cloudflare Tunnel / Tailscale 映射后填入上方地址，再用 <code>host</code> 账号登录即可。</span>`;
+    } else {
+      lanBox.classList.add("hidden");
+    }
+  }
+
+  const loggedIn = auth.isLoggedIn() && !forceForms;
+  formsPanel.classList.toggle("hidden", loggedIn);
+  loggedPanel.classList.toggle("hidden", !loggedIn);
+
+  if (loggedIn && auth.user) {
+    document.getElementById("auth-cur-display").textContent =
+      `${auth.user.display_name || auth.user.username} (${auth.user.username})`;
+    document.getElementById("auth-cur-meta").textContent = auth.isHost()
+      ? "可访问本机主文献库，并已解锁本机 Antigravity 免 Key 直连"
+      : (ai.serverOnline ? "独立服务器私人文献库（与本机特权库完全隔离）" : "浏览器本地离线独立空间");
+    const badge = document.getElementById("auth-cur-role-badge");
+    if (auth.isHost()) {
+      badge.textContent = "⚡ 本机特权账号 (Host)";
+      badge.className = "auth-pill auth-pill-host";
+    } else {
+      badge.textContent = ai.serverOnline ? "👤 服务器普通账号" : "💻 离线本地账号";
+      badge.className = "auth-pill";
+    }
+    const pwdBox = document.getElementById("auth-change-pwd-box");
+    if (pwdBox) pwdBox.classList.toggle("hidden", !ai.serverOnline);
+  }
+}
+
+async function onAuthStateChanged() {
+  window.scilitAI.settings = window.scilitAI.loadSettings();
+  await window.scilitAI.probeEnvironment();
+  state.customCollections = JSON.parse(
+    localStorage.getItem(getCollectionsStorageKey()) ||
+    '["皮肤与干细胞稳态","神经发育与环路","睡眠与昼夜节律","化学生物学与肿瘤","组会待汇报"]'
+  );
+  state.selectedPaperId = null;
+  state.currentPaper = null;
+  document.getElementById("tab-btn-reader").disabled = true;
+  switchWorkspaceView("library");
+  updateAIBadgeUI();
+  await loadLibraryCatalog();
+  refreshAuthModalUI();
+}
+
+function bindAuthModalEvents() {
+  document.querySelectorAll(".auth-tab").forEach(tab => {
+    tab.addEventListener("click", () => {
+      document.querySelectorAll(".auth-tab").forEach(t => t.classList.remove("active"));
+      tab.classList.add("active");
+      const mode = tab.dataset.authTab;
+      document.getElementById("auth-tab-login").classList.toggle("hidden", mode !== "login");
+      document.getElementById("auth-tab-register").classList.toggle("hidden", mode !== "register");
+    });
+  });
+
+  // Connect / test remote host server URL
+  document.getElementById("btn-auth-connect-server")?.addEventListener("click", async () => {
+    const val = document.getElementById("auth-server-url-input").value.trim();
+    const btn = document.getElementById("btn-auth-connect-server");
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "连接中...";
+    try {
+      window.scilitAuth.setServerBase(val);
+      await window.scilitAI.probeEnvironment();
+      updateAIBadgeUI();
+      refreshAuthModalUI();
+      if (val && !window.scilitAI.serverOnline) {
+        alert(`无法连接到服务器：${val}\n请确认目标电脑已启动 SciLit Studio，且防火墙已放行 8765 端口。`);
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  });
+
+  // Submit Login
+  const doLogin = async () => {
+    const u = document.getElementById("auth-login-username").value.trim();
+    const p = document.getElementById("auth-login-password").value;
+    const errEl = document.getElementById("auth-login-err");
+    errEl.classList.add("hidden");
+    try {
+      if (window.scilitAI.serverOnline) {
+        await window.scilitAuth.loginServer(u, p);
+      } else {
+        await window.scilitAuth.loginOffline(u, p);
+      }
+      document.getElementById("auth-login-password").value = "";
+      await onAuthStateChanged();
+      document.getElementById("modal-auth").classList.add("hidden");
+    } catch (e) {
+      errEl.textContent = "❌ " + e.message;
+      errEl.classList.remove("hidden");
+    }
+  };
+  document.getElementById("btn-auth-submit-login")?.addEventListener("click", doLogin);
+  document.getElementById("auth-login-password")?.addEventListener("keydown", e => {
+    if (e.key === "Enter") doLogin();
+  });
+
+  // Submit Register
+  const doRegister = async () => {
+    const u = document.getElementById("auth-reg-username").value.trim();
+    const d = document.getElementById("auth-reg-display").value.trim();
+    const p = document.getElementById("auth-reg-password").value;
+    const errEl = document.getElementById("auth-reg-err");
+    errEl.classList.add("hidden");
+    try {
+      if (window.scilitAI.serverOnline) {
+        await window.scilitAuth.registerServer(u, p, d);
+      } else {
+        await window.scilitAuth.registerOffline(u, p, d);
+      }
+      document.getElementById("auth-reg-password").value = "";
+      await onAuthStateChanged();
+      document.getElementById("modal-auth").classList.add("hidden");
+    } catch (e) {
+      errEl.textContent = "❌ " + e.message;
+      errEl.classList.remove("hidden");
+    }
+  };
+  document.getElementById("btn-auth-submit-reg")?.addEventListener("click", doRegister);
+  document.getElementById("auth-reg-password")?.addEventListener("keydown", e => {
+    if (e.key === "Enter") doRegister();
+  });
+
+  // Change Password
+  document.getElementById("btn-auth-change-pwd")?.addEventListener("click", async () => {
+    const oldP = document.getElementById("auth-old-pwd").value;
+    const newP = document.getElementById("auth-new-pwd").value;
+    const msgEl = document.getElementById("auth-pwd-msg");
+    try {
+      await window.scilitAuth.changePasswordServer(oldP, newP);
+      document.getElementById("auth-old-pwd").value = "";
+      document.getElementById("auth-new-pwd").value = "";
+      msgEl.style.color = "#059669";
+      msgEl.textContent = "✅ 密码已更新！";
+    } catch (e) {
+      msgEl.style.color = "#dc2626";
+      msgEl.textContent = "❌ " + e.message;
+    }
+  });
+
+  document.getElementById("btn-auth-switch-mode")?.addEventListener("click", () => {
+    refreshAuthModalUI(true);
+  });
+
+  document.getElementById("btn-auth-logout")?.addEventListener("click", async () => {
+    await window.scilitAuth.logoutServer();
+    await onAuthStateChanged();
+  });
+}
+
+/* ====================== Right-Click Bilingual Parallel Lookup ====================== */
+const _bilingualCache = new Map();
+let _activeBilingualCtx = null;
+
+function _extractOrderedBlocksFromHtml(htmlStr) {
+  if (!htmlStr) return [];
+  const doc = new DOMParser().parseFromString(`<div>${htmlStr}</div>`, "text/html");
+  const els = doc.querySelectorAll("p, li, figcaption, h1, h2, h3, h4, td");
+  const out = [];
+  els.forEach((el, idx) => {
+    const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+    if (txt.length < 3) return;
+    const fig = el.closest("figure");
+    const sec = el.closest("section");
+    out.push({
+      idx,
+      tag: el.tagName,
+      figId: fig?.id || "",
+      secId: sec?.id || "",
+      text: txt,
+    });
+  });
+  return out;
+}
+
+function _extractAnchorTokens(text) {
+  const tokens = new Set();
+  // English words (length >= 3) — super effective when Chinese translations include `(English term)`!
+  const enWords = text.match(/[A-Za-z][A-Za-z0-9\-]{2,}/g) || [];
+  for (const w of enWords) tokens.add(w.toLowerCase());
+  // Numbers & stats (e.g., 2018, 0.0049, 24)
+  const nums = text.match(/\b\d+(?:\.\d+)?\b/g) || [];
+  for (const n of nums) tokens.add(n);
+  // Figure references normalized (e.g., fig1a)
+  const figs = text.match(/(?:Figures?|Figs?\.?|S)\s*\d+[A-Za-z]?/gi) || [];
+  for (const f of figs) tokens.add(f.toLowerCase().replace(/[^a-z0-9]/g, ""));
+  return tokens;
+}
+
+function _highlightBestSentence(paragraphText, srcQuote) {
+  const srcTokens = _extractAnchorTokens(srcQuote);
+  const sentences = paragraphText.match(/[^.!?。！？]+[.!?。！？]?/g) || [paragraphText];
+  if (sentences.length <= 1 || srcTokens.size === 0) return escapeHtml(paragraphText);
+
+  let bestIdx = -1;
+  let bestScore = 0;
+  sentences.forEach((s, i) => {
+    const sToks = _extractAnchorTokens(s);
+    let score = 0;
+    for (const t of srcTokens) {
+      if (sToks.has(t)) score += t.length >= 5 ? 3 : 1.5;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  });
+
+  if (bestIdx < 0 || bestScore < 2) return escapeHtml(paragraphText);
+  return sentences
+    .map((s, i) => (i === bestIdx ? `<mark class="bp-hit">${escapeHtml(s)}</mark>` : escapeHtml(s)))
+    .join("");
+}
+
+function findLocalBilingualCounterpart(paper, srcLang, quote, blockEl) {
+  if (!paper) return null;
+  const targetLang = srcLang === "zh" ? "en" : "zh";
+
+  // Build candidate target HTML / chunks
+  let targetHtml = "";
+  if (targetLang === "en") {
+    targetHtml = paper.rendered_html_en || "";
+    if (!targetHtml && paper.raw_chunks && paper.raw_chunks.length > 0 && window.buildEnglishOriginalHtml) {
+      targetHtml = window.buildEnglishOriginalHtml({
+        metadata: { title: paper.title_en, authors: paper.authors, journal: paper.journal, year: paper.year, doi: paper.doi },
+        graphical_abstract: paper.graphical_abstract,
+        main_figures: paper.raw_main_figures || [],
+        supp_figures: paper.raw_supp_figures || [],
+        supp_movies: paper.supp_movies || [],
+        chunks: paper.raw_chunks,
+      });
+    }
+  } else {
+    targetHtml = paper.rendered_html_zh || paper.rendered_html || "";
+  }
+
+  // 1. Check chunk-level bilingual_pairs first (highest accuracy for newly translated papers!)
+  const secEl = blockEl?.closest("section[id^='trans-chunk-']");
+  if (secEl && Array.isArray(paper.bilingual_pairs)) {
+    const m = secEl.id.match(/trans-chunk-(\d+)/);
+    if (m) {
+      const pair = paper.bilingual_pairs[Number(m[1])];
+      if (pair && pair[targetLang]) {
+        const paras = pair[targetLang].split(/\n{2,}/).map(s => s.replace(/\s+/g, " ").trim()).filter(Boolean);
+        if (paras.length > 0) {
+          const qToks = _extractAnchorTokens(quote);
+          let bestP = paras[0];
+          let bestS = -1;
+          for (const p of paras) {
+            const pToks = _extractAnchorTokens(p);
+            let sc = 0;
+            for (const t of qToks) if (pToks.has(t)) sc += t.length >= 5 ? 3 : 1.5;
+            if (sc > bestS) { bestS = sc; bestP = p; }
+          }
+          return { text: bestP, method: "分段精准对齐" };
+        }
+      }
+    }
+  }
+
+  if (!targetHtml) return null;
+
+  const targetBlocks = _extractOrderedBlocksFromHtml(targetHtml);
+  if (targetBlocks.length === 0) return null;
+
+  // 2. Exact figure caption match (e.g. #fig-1 figcaption <-> #fig-1 figcaption)
+  const srcFig = blockEl?.closest("figure[id]");
+  if (srcFig && blockEl?.tagName === "FIGCAPTION") {
+    const figMatch = targetBlocks.find(b => b.figId === srcFig.id && b.tag === "FIGCAPTION");
+    if (figMatch) return { text: figMatch.text, method: `图注精准匹配 (${srcFig.id})` };
+  }
+
+  // 3. Multi-signal scoring across target blocks (anchor tokens + relative position + tag type)
+  const article = document.getElementById("reader-article");
+  const allSrcBlocks = Array.from(article.querySelectorAll("[data-block-id]"));
+  const srcIdx = blockEl ? allSrcBlocks.indexOf(blockEl) : -1;
+  const relPos = srcIdx >= 0 && allSrcBlocks.length > 1 ? srcIdx / (allSrcBlocks.length - 1) : 0.5;
+  const srcTokens = _extractAnchorTokens(blockEl ? (blockEl.textContent || quote) : quote);
+  const quoteTokens = _extractAnchorTokens(quote);
+
+  let best = null;
+  let bestScore = -1;
+  targetBlocks.forEach((tb, i) => {
+    const tbRel = targetBlocks.length > 1 ? i / (targetBlocks.length - 1) : 0.5;
+    const tbTokens = _extractAnchorTokens(tb.text);
+    let score = 0;
+    for (const t of quoteTokens) {
+      if (tbTokens.has(t)) score += t.length >= 5 ? 4.5 : 2.0;
+    }
+    for (const t of srcTokens) {
+      if (tbTokens.has(t)) score += t.length >= 5 ? 1.5 : 0.6;
+    }
+    if (blockEl && tb.tag === blockEl.tagName) score += 1.2;
+    // Relative document position proximity bonus
+    score += Math.max(0, 3.0 - Math.abs(relPos - tbRel) * 10);
+    if (score > bestScore) {
+      bestScore = score;
+      best = tb;
+    }
+  });
+
+  if (best) {
+    return {
+      text: best.text,
+      method: bestScore >= 5 ? "原文精准匹配" : "段落位置近似匹配",
+    };
+  }
+  return null;
+}
+
+async function runAIBilingualAlign(ctx) {
+  const dstEl = document.getElementById("bp-dst-text");
+  const badgeEl = document.getElementById("bp-match-badge");
+  const alignBtn = document.getElementById("bp-btn-ai-align");
+  if (!window.scilitAI.isConfigured()) {
+    dstEl.textContent = "⚠️ 当前未配置可用 AI 引擎（若在本机或使用本机特权账号 host 登录，可直接免 Key 调用本机 Antigravity）。";
+    return;
+  }
+
+  const cacheKey = `${ctx.paperId}::${ctx.srcLang}::${ctx.quote}`;
+  if (_bilingualCache.has(cacheKey)) {
+    dstEl.textContent = _bilingualCache.get(cacheKey);
+    badgeEl.textContent = "🎯 AI 精准对齐（缓存）";
+    return;
+  }
+
+  alignBtn.disabled = true;
+  badgeEl.textContent = "⏳ AI 精准对齐中...";
+  dstEl.textContent = "正在结合论文上下文精准提取/对照对应译文...";
+
+  const paper = state.currentPaper;
+  const localHint = ctx.localMatchedText ? `\n\n【候选对应段落参考】：\n${ctx.localMatchedText.slice(0, 2600)}` : "";
+  const sysPrompt = ctx.srcLang === "zh"
+    ? "你是严谨的生命科学双语文献助手。用户选中了一段中文论文译文，请直接给出与之精确对应的【英文学术原文】（若提供了候选英文段落参考，请直接精准截取该句/该段对应的原句，不得随意改写；若未提供原文段落，请基于论文上下文忠实还原最贴近原刊风格的英文对应文段）。只输出英文正文，不要加任何寒暄或解释。"
+    : "你是严谨的生命科学双语文献助手。用户选中了一段英文论文原文，请直接给出与之精确对应的【中文学术译文】（若提供了候选中文译文段落参考，请直接精准截取对应中文译句；若需补译，请忠实逐字翻译并保留专业术语英文括注）。只输出中文正文，不要加任何寒暄或解释。";
+  const userPrompt = `论文：《${paper?.title_en || ""}》 / 《${paper?.title_zh || ""}》\n\n【用户选中的${ctx.srcLang === "zh" ? "中文" : "英文"}文段】：\n${ctx.quote}${localHint}`;
+
+  try {
+    let out = "";
+    await window.scilitAI.stream({
+      systemPrompt: sysPrompt,
+      userPrompt,
+      onDelta: (_, full) => {
+        out = full;
+        dstEl.textContent = full;
+      },
+    });
+    _bilingualCache.set(cacheKey, out.trim());
+    badgeEl.textContent = "🎯 AI 精准对照";
+  } catch (err) {
+    dstEl.textContent = `❌ AI 对照失败：${err.message}`;
+    badgeEl.textContent = "对齐失败";
+  } finally {
+    alignBtn.disabled = false;
+  }
+}
+
+function showBilingualPopover(quote, blockEl, anchorX, anchorY) {
+  const paper = state.currentPaper;
+  if (!paper) return;
+
+  const srcLang = state.readerLang;
+  const translated = isPaperTranslated(paper);
+  if (srcLang === "en" && !translated) {
+    if (confirm("当前文献尚未翻译为中文，是否现在开始全文翻译？")) {
+      translateExistingPaperById(paper.id);
+    }
+    return;
+  }
+
+  const pop = document.getElementById("bilingual-popover");
+  const titleEl = document.getElementById("bp-title");
+  const srcLabel = document.getElementById("bp-src-label");
+  const dstLabel = document.getElementById("bp-dst-label");
+  const srcText = document.getElementById("bp-src-text");
+  const dstText = document.getElementById("bp-dst-text");
+  const badgeEl = document.getElementById("bp-match-badge");
+
+  titleEl.textContent = srcLang === "zh" ? "🌐 中英对照 · 英文原文" : "🌐 英中对照 · 中文译文";
+  srcLabel.textContent = srcLang === "zh" ? "选中中文文段" : "选中英文原文";
+  dstLabel.textContent = srcLang === "zh" ? "对应英文原文" : "对应中文译文";
+  srcText.textContent = quote;
+
+  const localHit = findLocalBilingualCounterpart(paper, srcLang, quote, blockEl);
+  _activeBilingualCtx = {
+    paperId: paper.id,
+    srcLang,
+    quote,
+    localMatchedText: localHit?.text || "",
+  };
+
+  // Position popover safely inside viewport
+  pop.classList.remove("hidden");
+  const popW = Math.min(560, window.innerWidth - 28);
+  const left = Math.max(14, Math.min(window.innerWidth - popW - 14, anchorX - popW / 2));
+  const top = Math.max(66, Math.min(window.innerHeight - 360, anchorY + 14));
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+
+  if (localHit) {
+    badgeEl.textContent = `✅ ${localHit.method}`;
+    dstText.innerHTML = _highlightBestSentence(localHit.text, quote);
+  } else if (window.scilitAI.isConfigured()) {
+    badgeEl.textContent = "⏳ 正在调用 AI 还原对应文段...";
+    runAIBilingualAlign(_activeBilingualCtx);
+  } else {
+    badgeEl.textContent = "⚠️ 暂无本地原文";
+    dstText.textContent = srcLang === "zh"
+      ? "该历史入库文献未保存英文原文分块。您可以：1) 附加原论文 PDF，或 2) 登录 host / 配置 AI 后点击右上角「🎯 AI 精准对齐」即时还原对应英文原文。"
+      : "未找到对应的中文译文段落，请点击右上角「🎯 AI 精准对齐」即时翻译。";
+  }
+}
+
+function bindBilingualRightClick() {
+  const article = document.getElementById("reader-article");
+  const ctxMenu = document.getElementById("bilingual-context-menu");
+  const ctxBtnBi = document.getElementById("ctx-btn-bilingual");
+  const pop = document.getElementById("bilingual-popover");
+  if (!article || !ctxMenu || !pop) return;
+
+  let ctxSelectionSnap = null;
+  let lastClickPos = { x: 200, y: 180 };
+
+  const hideCtx = () => ctxMenu.classList.add("hidden");
+
+  // Right-click on selected text inside `#reader-article`
+  article.addEventListener("contextmenu", e => {
+    const sel = window.getSelection();
+    const quote = sel ? sel.toString().trim() : "";
+    if (!sel || sel.isCollapsed || quote.length < 2 || !article.contains(sel.anchorNode)) {
+      hideCtx();
+      return;
+    }
+    e.preventDefault();
+    document.getElementById("selection-toolbar")?.classList.add("hidden");
+
+    const range = sel.getRangeAt(0);
+    const blockEl = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest("[data-block-id]");
+    ctxSelectionSnap = { quote, blockEl };
+    lastClickPos = { x: e.clientX, y: e.clientY };
+
+    const translated = isPaperTranslated(state.currentPaper);
+    if (state.readerLang === "zh") {
+      ctxBtnBi.textContent = "🌐 显示英文原文（中英对照）";
+      ctxBtnBi.disabled = false;
+    } else if (translated) {
+      ctxBtnBi.textContent = "🌐 显示中文译文（英中对照）";
+      ctxBtnBi.disabled = false;
+    } else {
+      ctxBtnBi.textContent = "🌐 尚未翻译（点击先全文翻译）";
+      ctxBtnBi.disabled = false;
+    }
+
+    ctxMenu.classList.remove("hidden");
+    const menuW = 240;
+    const menuH = 160;
+    ctxMenu.style.left = `${Math.min(window.innerWidth - menuW - 10, Math.max(8, e.clientX))}px`;
+    ctxMenu.style.top = `${Math.min(window.innerHeight - menuH - 10, Math.max(58, e.clientY))}px`;
+  });
+
+  ctxBtnBi.addEventListener("click", () => {
+    hideCtx();
+    if (!ctxSelectionSnap) return;
+    showBilingualPopover(ctxSelectionSnap.quote, ctxSelectionSnap.blockEl, lastClickPos.x, lastClickPos.y);
+  });
+
+  document.getElementById("ctx-btn-three-q")?.addEventListener("click", () => {
+    hideCtx();
+    if (!state.pendingSelection && ctxSelectionSnap) {
+      state.pendingSelection = { lang: state.readerLang, blockId: ctxSelectionSnap.blockEl?.dataset?.blockId || null, startOffset: 0, endOffset: ctxSelectionSnap.quote.length, quote: ctxSelectionSnap.quote };
+    }
+    if (state.pendingSelection) {
+      switchAssistantTab("copilot");
+      triggerThreeQuestionsAnalysis({ ...state.pendingSelection });
+    }
+  });
+
+  document.getElementById("ctx-btn-note")?.addEventListener("click", () => {
+    hideCtx();
+    document.getElementById("sel-btn-note")?.click();
+  });
+
+  document.getElementById("ctx-btn-copy")?.addEventListener("click", async () => {
+    hideCtx();
+    if (ctxSelectionSnap?.quote) {
+      try { await navigator.clipboard.writeText(ctxSelectionSnap.quote); } catch (_) {}
+    }
+  });
+
+  // Also wire the floating selection toolbar's quick "🌐 中英对照" button!
+  document.getElementById("sel-btn-bilingual")?.addEventListener("click", e => {
+    const sel = window.getSelection();
+    const quote = state.pendingSelection?.quote || sel?.toString().trim() || "";
+    if (!quote) return;
+    const blockEl = state.pendingSelection?.blockId
+      ? article.querySelector(`[data-block-id="${CSS.escape(state.pendingSelection.blockId)}"]`)
+      : null;
+    document.getElementById("selection-toolbar")?.classList.add("hidden");
+    showBilingualPopover(quote, blockEl, e.clientX || window.innerWidth / 2, e.clientY || 180);
+  });
+
+  document.getElementById("bp-btn-ai-align")?.addEventListener("click", () => {
+    if (_activeBilingualCtx) runAIBilingualAlign(_activeBilingualCtx);
+  });
+
+  document.getElementById("bp-btn-copy")?.addEventListener("click", async () => {
+    const txt = document.getElementById("bp-dst-text")?.textContent || "";
+    if (txt) {
+      try {
+        await navigator.clipboard.writeText(txt);
+        const b = document.getElementById("bp-btn-copy");
+        b.textContent = "✅ 已复制";
+        setTimeout(() => { b.textContent = "📋 复制"; }, 1200);
+      } catch (_) {}
+    }
+  });
+
+  document.getElementById("bp-btn-close")?.addEventListener("click", () => {
+    pop.classList.add("hidden");
+  });
+
+  document.addEventListener("click", e => {
+    if (!ctxMenu.contains(e.target)) hideCtx();
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") {
+      hideCtx();
+      pop.classList.add("hidden");
+    }
+  });
 }

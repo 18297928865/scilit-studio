@@ -66,7 +66,7 @@
     await idbPut("papers", state.currentPaper);
     if (window.scilitAI.serverOnline) {
       try {
-        await fetch(`/api/library/${encodeURIComponent(state.currentPaper.id)}/save`, {
+        await (window.scilitAuth ? window.scilitAuth.apiFetch.bind(window.scilitAuth) : fetch)(`/api/library/${encodeURIComponent(state.currentPaper.id)}/save`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(state.currentPaper)
@@ -407,7 +407,7 @@
     rcState.serverHasPdf = false;
     if (window.scilitAI.serverOnline) {
       try {
-        const r = await fetch(`/api/library/${encodeURIComponent(state.currentPaper.id)}/recheck-sources`);
+        const r = await (window.scilitAuth ? window.scilitAuth.apiFetch.bind(window.scilitAuth) : fetch)(`/api/library/${encodeURIComponent(state.currentPaper.id)}/recheck-sources`);
         if (r.ok) {
           const d = await r.json();
           rcState.serverHasPdf = !!d.has_pdf;
@@ -610,7 +610,7 @@
       const dataUrl = await window.cropFromBrowserPdfDoc(rcState.browserPdfDoc, p, { x0: 0, y0: 0, x1: 1, y1: 1 }, 1.65);
       imgEl.src = dataUrl;
     } else if (rcState.serverHasPdf) {
-      imgEl.src = `/api/library/${encodeURIComponent(state.currentPaper.id)}/pdf-page/${p}?dpi=150&t=${Date.now()}`;
+      const _rawPdfPage = `/api/library/${encodeURIComponent(state.currentPaper.id)}/pdf-page/${p}?dpi=150&t=${Date.now()}`; imgEl.src = window.scilitAuth ? window.scilitAuth.apiUrl(_rawPdfPage + (window.scilitAuth.token ? "&token=" + encodeURIComponent(window.scilitAuth.token) : "")) : _rawPdfPage; //`;
     }
 
     imgEl.onload = () => {
@@ -730,7 +730,7 @@
         if (window.scilitAI.serverOnline && state.currentPaper) {
           const fd = new FormData();
           fd.append("pdf_file", file);
-          const r = await fetch(`/api/library/${encodeURIComponent(state.currentPaper.id)}/attach-pdf`, {
+          const r = await (window.scilitAuth ? window.scilitAuth.apiFetch.bind(window.scilitAuth) : fetch)(`/api/library/${encodeURIComponent(state.currentPaper.id)}/attach-pdf`, {
             method: "POST",
             body: fd
           });
@@ -837,7 +837,7 @@
         } else if (rcState.serverHasPdf) {
           const selVal = document.getElementById("cropper-fig-select").value;
           const fid = selVal === "__NEW__" ? (document.getElementById("cropper-new-fig-id").value || "fig_added") : selVal;
-          const r = await fetch(`/api/library/${encodeURIComponent(state.currentPaper.id)}/recrop-figure`, {
+          const r = await (window.scilitAuth ? window.scilitAuth.apiFetch.bind(window.scilitAuth) : fetch)(`/api/library/${encodeURIComponent(state.currentPaper.id)}/recrop-figure`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({

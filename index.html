@@ -38,8 +38,8 @@
     <div class="topbar-right">
       <button id="btn-open-doi-search" class="btn btn-outline">🔍 按标题 / DOI 添加</button>
       <button id="btn-open-upload" class="btn btn-primary">📥 拖入/上传 PDF 入库</button>
-      <button id="btn-profile-switch" class="btn btn-outline btn-sm" title="多用户本地隔离：每个人拥有独立的文献库、批注与 API Key，互不可见">
-        🔒 空间：<span id="active-profile-name">默认个人空间</span>
+      <button id="btn-profile-switch" class="btn btn-outline btn-sm" title="多用户账号密码登录 · 本机特权账号 (host) 支持跨设备查看本机文献并调用本机 Antigravity">
+        🔐 账号：<span id="active-profile-name">未登录</span>
       </button>
       <button id="btn-ai-status" class="ai-badge" title="点击切换或配置 AI 模型引擎">
         <span class="dot" id="ai-status-dot"></span>
@@ -315,8 +315,43 @@
     </div>
     <span class="tb-sep"></span>
     <button id="sel-btn-note" class="tb-btn">📝 添加批注</button>
+    <button id="sel-btn-bilingual" class="tb-btn">🌐 中英对照</button>
     <button id="sel-btn-three-q" class="tb-btn tb-btn-accent">✨ AI 精读三连问</button>
     <button id="sel-btn-ask" class="tb-btn">💬 引用提问</button>
+  </div>
+
+  <!-- RIGHT-CLICK CONTEXT MENU FOR BILINGUAL PARALLEL VIEW -->
+  <div id="bilingual-context-menu" class="bilingual-ctx-menu hidden">
+    <button id="ctx-btn-bilingual" class="ctx-item ctx-item-primary">🌐 显示英文原文（中英对照）</button>
+    <div class="ctx-sep"></div>
+    <button id="ctx-btn-three-q" class="ctx-item">✨ AI 精读三连问</button>
+    <button id="ctx-btn-note" class="ctx-item">📝 添加批注</button>
+    <button id="ctx-btn-copy" class="ctx-item">📋 复制选中文字</button>
+  </div>
+
+  <!-- FLOATING BILINGUAL COMPARISON POPOVER -->
+  <div id="bilingual-popover" class="bilingual-popover hidden">
+    <div class="bp-header">
+      <span id="bp-title">🌐 中英对照 · 对应英文原文</span>
+      <div class="bp-actions">
+        <button id="bp-btn-ai-align" class="btn btn-ghost btn-sm" title="使用 AI 精准逐句对齐/还原">🎯 AI 精准对齐</button>
+        <button id="bp-btn-copy" class="btn btn-ghost btn-sm" title="复制对照内容">📋 复制</button>
+        <button id="bp-btn-close" class="modal-close" style="font-size:0.95rem;">✕</button>
+      </div>
+    </div>
+    <div class="bp-body">
+      <div class="bp-section">
+        <div class="bp-label" id="bp-src-label">选中中文文段</div>
+        <div class="bp-quote" id="bp-src-text"></div>
+      </div>
+      <div class="bp-section">
+        <div class="bp-label-row">
+          <span class="bp-label" id="bp-dst-label">对应英文原文</span>
+          <span class="bp-badge" id="bp-match-badge">本地精准匹配</span>
+        </div>
+        <div class="bp-target" id="bp-dst-text"></div>
+      </div>
+    </div>
   </div>
 
   <!-- ===================================================================== -->
@@ -574,6 +609,100 @@
   </div>
 
   <!-- ===================================================================== -->
+  <!-- MODAL 6: MULTI-USER AUTH & HOST REMOTE ACCESS                         -->
+  <!-- ===================================================================== -->
+  <div id="modal-auth" class="modal-backdrop hidden">
+    <div class="modal-card modal-md">
+      <div class="modal-header">
+        <h3>🔐 账号密码登录 · 多用户隔离与本机远程访问</h3>
+        <button class="modal-close" data-close="modal-auth">✕</button>
+      </div>
+      <div class="modal-body">
+        <!-- Connection Target Box -->
+        <div class="auth-server-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <strong style="font-size:0.86rem;">🌐 连接服务器地址（本机或跨设备远程访问）</strong>
+            <span id="auth-server-status-pill" class="auth-pill">检测中...</span>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:8px;">
+            <input type="text" id="auth-server-url-input" class="insp-input" placeholder="留空默认连接当前域名；跨设备/GitHub Pages 可填 http://本机局域网IP:8765 或穿透地址" />
+            <button id="btn-auth-connect-server" class="btn btn-outline btn-sm" style="white-space:nowrap;">连接测试</button>
+          </div>
+          <div id="auth-lan-urls-box" class="auth-lan-hint hidden"></div>
+        </div>
+
+        <!-- Auth Mode Tabs (shown when logged out or switching accounts) -->
+        <div id="auth-forms-panel">
+          <div class="auth-tabs">
+            <button class="auth-tab active" data-auth-tab="login">账号密码登录</button>
+            <button class="auth-tab" data-auth-tab="register">注册新用户</button>
+          </div>
+
+          <!-- Login Form -->
+          <div id="auth-tab-login" class="auth-tab-pane">
+            <label>用户名（本机特权账号为 <code>host</code>）</label>
+            <input type="text" id="auth-login-username" class="insp-input" placeholder="例如：host 或您的注册用户名" autocomplete="username" />
+            <label style="margin-top:10px;">密码</label>
+            <input type="password" id="auth-login-password" class="insp-input" placeholder="请输入密码" autocomplete="current-password" />
+            <div class="auth-tip-box">
+              <strong>⚡ 本机特权账号（<code>host</code>）说明：</strong>
+              使用 <code>host</code> 账号登录后，无论在本机还是其他设备（手机 / iPad / 另一台电脑），均可查看管理<strong>本机全部文献库</strong>并直接调用<strong>本机 Antigravity（免 API Key）</strong>；普通注册账号拥有完全独立的私人文献库。
+            </div>
+            <div id="auth-login-err" class="auth-error hidden"></div>
+            <div class="modal-footer" style="margin-top:14px;">
+              <button class="btn btn-ghost" data-close="modal-auth">暂不登录</button>
+              <button id="btn-auth-submit-login" class="btn btn-primary">🔐 立即登录</button>
+            </div>
+          </div>
+
+          <!-- Register Form -->
+          <div id="auth-tab-register" class="auth-tab-pane hidden">
+            <label>用户名（3–32 位字母/数字/下划线）</label>
+            <input type="text" id="auth-reg-username" class="insp-input" placeholder="例如：alice_phd" autocomplete="username" />
+            <label style="margin-top:10px;">显示昵称（可选）</label>
+            <input type="text" id="auth-reg-display" class="insp-input" placeholder="例如：Alice" />
+            <label style="margin-top:10px;">设置密码（至少 4 位）</label>
+            <input type="password" id="auth-reg-password" class="insp-input" placeholder="请输入密码" autocomplete="new-password" />
+            <div id="auth-reg-err" class="auth-error hidden"></div>
+            <div class="modal-footer" style="margin-top:14px;">
+              <button class="btn btn-ghost" data-close="modal-auth">取消</button>
+              <button id="btn-auth-submit-reg" class="btn btn-primary">✨ 注册并登录</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Logged-In Account Panel -->
+        <div id="auth-logged-in-panel" class="hidden" style="margin-top:14px;">
+          <div class="auth-profile-card">
+            <div>
+              <div style="font-size:1rem;font-weight:700;" id="auth-cur-display"></div>
+              <div class="text-muted" style="font-size:0.82rem;margin-top:2px;" id="auth-cur-meta"></div>
+            </div>
+            <span id="auth-cur-role-badge" class="auth-pill auth-pill-host">⚡ 本机特权账号</span>
+          </div>
+
+          <div id="auth-change-pwd-box" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+            <strong style="font-size:0.86rem;">🔑 修改当前账号密码</strong>
+            <div class="form-row-2" style="margin-top:8px;">
+              <input type="password" id="auth-old-pwd" class="insp-input" placeholder="输入原密码" />
+              <input type="password" id="auth-new-pwd" class="insp-input" placeholder="输入新密码（至少 4 位）" />
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+              <span id="auth-pwd-msg" style="font-size:0.82rem;"></span>
+              <button id="btn-auth-change-pwd" class="btn btn-outline btn-sm">更新密码</button>
+            </div>
+          </div>
+
+          <div class="modal-footer" style="margin-top:16px;">
+            <button id="btn-auth-switch-mode" class="btn btn-outline">🔄 切换其他账号</button>
+            <button id="btn-auth-logout" class="btn btn-danger">🚪 退出登录</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
   <!-- LIGHTBOX FOR HIGH-RES FIGURE INSPECTION                               -->
   <!-- ===================================================================== -->
   <div id="lightbox" class="lightbox hidden">
@@ -581,6 +710,7 @@
     <div class="lightbox-hint">点击空白处或按 ESC 关闭 · 滚轮缩放查看显微细节</div>
   </div>
 
+  <script src="./auth_client.js"></script>
   <script src="./ai_client.js"></script>
   <script src="./pdf_client_parser.js"></script>
   <script src="./metadata_lookup.js"></script>
