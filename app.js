@@ -1509,13 +1509,49 @@ async function translateExistingPaperById(paperId, translateMode = "ai") {
     document.getElementById("btn-open-settings").click();
     return;
   }
-  const paper = await loadFullPaperData(paperId);
+  let paper = await loadFullPaperData(paperId);
   if (!paper) {
     alert("未找到该文献数据。");
     return;
   }
+
+  // If this paper currently only has Abstract/metadata (<=1 chunk), ensure full PDF is parsed FIRST!
+  if ((paper.raw_chunks || []).length <= 1) {
+    if (isServerSessionActive()) {
+      // Try auto-fetching PDF if not yet present, then reparse full text & figures from source.pdf
+      if (!paper.has_pdf && window.autoEnsurePaperPdf) {
+        await window.autoEnsurePaperPdf(paperId, { interactive: false, toast: false });
+      }
+      try {
+        const rp = await apiFetch(`/api/library/${encodeURIComponent(paperId)}/reparse-pdf`, { method: "POST" });
+        if (rp.ok) {
+          const rdata = await rp.json();
+          if (rdata?.paper && (rdata.paper.raw_chunks || []).length > 1) {
+            paper = rdata.paper;
+            await idbPut("papers", paper);
+          }
+        }
+      } catch (_) {}
+    } else if (window.scilitStorage && window.parsePdfInBrowser) {
+      const localBlob = await window.scilitStorage.getLocalPdfBlob(paperId, paper);
+      if (localBlob) {
+        try {
+          const parsed = await window.parsePdfInBrowser(localBlob, [], []);
+          if (parsed?.chunks?.length > 1) {
+            paper.raw_chunks = parsed.chunks;
+            paper.raw_main_figures = parsed.main_figures || [];
+            paper.graphical_abstract = parsed.graphical_abstract || null;
+            paper.fig_count = paper.raw_main_figures.length;
+            paper.has_pdf = true;
+            await idbPut("papers", paper);
+          }
+        } catch (_) {}
+      }
+    }
+  }
+
   if (!paper.raw_chunks || paper.raw_chunks.length === 0) {
-    alert("该文献目前仅有标题元数据，尚无正文或摘要可翻译。请先在右侧栏点击「📎 挂载 PDF」上传原文 PDF！");
+    alert("该文献目前仅有标题元数据，尚无正文或摘要可翻译。请先在右侧栏点击「📎 手动挂载 PDF」或「🌐 自动获取 PDF」！");
     return;
   }
 

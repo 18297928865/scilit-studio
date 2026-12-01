@@ -753,10 +753,10 @@ async def api_auto_fetch_library_pdf(paper_id: str, request: Request, payload: d
             "reason": "下载到的文件未能通过 PDF 解析校验",
         }
 
-    # If the paper was added via DOI/Title metadata only (no full text / 0 figures), auto-parse it!
+    # If the paper was added via DOI/Title metadata only (<=1 chunk), auto-parse full text & figures!
     parsed_enriched = None
     existing_chunks = pdata.get("raw_chunks") or []
-    is_metadata_only = (len(existing_chunks) <= 1 and int(pdata.get("fig_count") or 0) == 0 and not pdata.get("rendered_html_zh"))
+    is_metadata_only = (len(existing_chunks) <= 1 and int(pdata.get("fig_count") or 0) == 0)
     if is_metadata_only:
         try:
             raw_json_path = os.path.join(pdir, "parsed_raw.json")
@@ -805,6 +805,73 @@ async def api_auto_fetch_library_pdf(paper_id: str, request: Request, payload: d
         "source_url": result.get("source_url", ""),
         "parsed": parsed_enriched,
     }
+
+
+@app.post("/api/library/{paper_id}/reparse-pdf")
+async def api_reparse_library_pdf(paper_id: str, request: Request):
+    """Parse (or reload parsed_raw.json from) an existing `source.pdf` to populate full-text `raw_chunks` & figures."""
+    user = _require_user(request)
+    lib_dir = auth_store.get_user_library_dir(user)
+    prefix = auth_store.get_user_url_prefix(user)
+    pdir = _safe_join(lib_dir, paper_id)
+    pjson = os.path.join(pdir, "paper.json")
+    pdf_path = os.path.join(pdir, "source.pdf")
+    if not os.path.exists(pjson):
+        raise HTTPException(status_code=404, detail="文献不存在")
+    if not os.path.exists(pdf_path) or os.path.getsize(pdf_path) < 1024:
+        raise HTTPException(status_code=404, detail="该文献尚未保存原始 PDF")
+
+    with open(pjson, "r", encoding="utf-8") as f:
+        pdata = json.load(f)
+
+    raw_json_path = os.path.join(pdir, "parsed_raw.json")
+    parsed = None
+    if os.path.exists(raw_json_path):
+        try:
+            with open(raw_json_path, "r", encoding="utf-8") as rf:
+                cand = json.load(rf)
+            if len(cand.get("chunks") or []) > 1:
+                parsed = cand
+        except Exception:
+            parsed = None
+
+    if not parsed:
+        await _run_pdf_worker({
+            "cmd": "parse",
+            "pdf_path": pdf_path,
+            "output_dir": pdir,
+            "supp_pdf_paths": [],
+            "movie_files": [],
+            "out_json": raw_json_path,
+        })
+        with open(raw_json_path, "r", encoding="utf-8") as rf:
+            parsed = json.load(rf)
+        if parsed.get("graphical_abstract") and parsed["graphical_abstract"].get("image"):
+            img = parsed["graphical_abstract"]["image"]
+            if not img.startswith((prefix + "/", "http", "data:")):
+                parsed["graphical_abstract"]["image"] = f"{prefix}/{paper_id}/{img}"
+        for fig in parsed.get("main_figures", []):
+            if fig.get("image") and not fig["image"].startswith((prefix + "/", "http", "data:")):
+                fig["image"] = f"{prefix}/{paper_id}/{fig['image']}"
+        for sfig in parsed.get("supp_figures", []):
+            if sfig.get("image") and not sfig["image"].startswith((prefix + "/", "http", "data:")):
+                sfig["image"] = f"{prefix}/{paper_id}/{sfig['image']}"
+        with open(raw_json_path, "w", encoding="utf-8") as rf:
+            json.dump(parsed, rf, ensure_ascii=False, indent=2)
+
+    pdata["raw_chunks"] = parsed.get("chunks") or pdata.get("raw_chunks") or []
+    pdata["raw_main_figures"] = parsed.get("main_figures") or pdata.get("raw_main_figures") or []
+    pdata["raw_supp_figures"] = parsed.get("supp_figures") or pdata.get("raw_supp_figures") or []
+    pdata["graphical_abstract"] = parsed.get("graphical_abstract") or pdata.get("graphical_abstract")
+    pdata["fig_count"] = len(pdata["raw_main_figures"])
+    pdata["has_pdf"] = True
+
+    with open(pjson, "w", encoding="utf-8") as f:
+        json.dump(pdata, f, ensure_ascii=False, indent=2)
+
+    _rebuild_catalog(lib_dir, prefix)
+    _maybe_sync_host_cloud(user)
+    return {"ok": True, "chunk_count": len(pdata["raw_chunks"]), "fig_count": pdata["fig_count"], "paper": pdata}
 
 
 @app.post("/api/pdf/resolve-and-fetch")
