@@ -3214,53 +3214,6 @@ function findLocalBilingualCounterpart(paper, srcLang, quote, blockEl) {
   return null;
 }
 
-async function runAIBilingualAlign(ctx) {
-  const dstEl = document.getElementById("bp-dst-text");
-  const badgeEl = document.getElementById("bp-match-badge");
-  const alignBtn = document.getElementById("bp-btn-ai-align");
-  if (!window.scilitAI.isConfigured()) {
-    dstEl.textContent = "⚠️ 当前未配置可用 AI 引擎（若在本机或使用本机特权账号 host 登录，可直接免 Key 调用本机 Antigravity）。";
-    return;
-  }
-
-  const cacheKey = `${ctx.paperId}::${ctx.srcLang}::${ctx.quote}`;
-  if (_bilingualCache.has(cacheKey)) {
-    dstEl.textContent = _bilingualCache.get(cacheKey);
-    badgeEl.textContent = "🎯 AI 精准对齐（缓存）";
-    return;
-  }
-
-  alignBtn.disabled = true;
-  badgeEl.textContent = "⏳ AI 精准对齐中...";
-  dstEl.textContent = "正在结合论文上下文精准提取/对照对应译文...";
-
-  const paper = state.currentPaper;
-  const localHint = ctx.localMatchedText ? `\n\n【候选对应段落参考】：\n${ctx.localMatchedText.slice(0, 2600)}` : "";
-  const sysPrompt = ctx.srcLang === "zh"
-    ? "你是严谨的生命科学双语文献助手。用户选中了一段中文论文译文，请直接给出与之精确对应的【英文学术原文】（若提供了候选英文段落参考，请直接精准截取该句/该段对应的原句，不得随意改写；若未提供原文段落，请基于论文上下文忠实还原最贴近原刊风格的英文对应文段）。只输出英文正文，不要加任何寒暄或解释。"
-    : "你是严谨的生命科学双语文献助手。用户选中了一段英文论文原文，请直接给出与之精确对应的【中文学术译文】（若提供了候选中文译文段落参考，请直接精准截取对应中文译句；若需补译，请忠实逐字翻译并保留专业术语英文括注）。只输出中文正文，不要加任何寒暄或解释。";
-  const userPrompt = `论文：《${paper?.title_en || ""}》 / 《${paper?.title_zh || ""}》\n\n【用户选中的${ctx.srcLang === "zh" ? "中文" : "英文"}文段】：\n${ctx.quote}${localHint}`;
-
-  try {
-    let out = "";
-    await window.scilitAI.stream({
-      systemPrompt: sysPrompt,
-      userPrompt,
-      onDelta: (_, full) => {
-        out = full;
-        dstEl.textContent = full;
-      },
-    });
-    _bilingualCache.set(cacheKey, out.trim());
-    badgeEl.textContent = "🎯 AI 精准对照";
-  } catch (err) {
-    dstEl.textContent = `❌ AI 对照失败：${err.message}`;
-    badgeEl.textContent = "对齐失败";
-  } finally {
-    alignBtn.disabled = false;
-  }
-}
-
 function showBilingualPopover(quote, blockEl, anchorX, anchorY) {
   const paper = state.currentPaper;
   if (!paper) return;
@@ -3428,10 +3381,6 @@ function bindBilingualRightClick() {
       : null;
     document.getElementById("selection-toolbar")?.classList.add("hidden");
     showBilingualPopover(quote, blockEl, e.clientX || window.innerWidth / 2, e.clientY || 180);
-  });
-
-  document.getElementById("bp-btn-ai-align")?.addEventListener("click", () => {
-    if (_activeBilingualCtx) runAIBilingualAlign(_activeBilingualCtx);
   });
 
   document.getElementById("bp-btn-copy")?.addEventListener("click", async () => {
