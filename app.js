@@ -118,20 +118,81 @@ const state = {
   abortCtrl: null
 };
 
-/* ====================== Markdown & Figure Ref Helpers ====================== */
+/* ====================== Markdown, Inline LaTeX & Figure Ref Helpers ====================== */
+const LATEX_SYMBOL_MAP = {
+  "\\alpha": "α", "\\beta": "β", "\\gamma": "γ", "\\delta": "δ", "\\epsilon": "ε", "\\varepsilon": "ε",
+  "\\zeta": "ζ", "\\eta": "η", "\\theta": "θ", "\\iota": "ι", "\\kappa": "κ", "\\lambda": "λ",
+  "\\mu": "μ", "\\nu": "ν", "\\xi": "ξ", "\\pi": "π", "\\rho": "ρ", "\\sigma": "σ",
+  "\\tau": "τ", "\\upsilon": "υ", "\\phi": "φ", "\\varphi": "φ", "\\chi": "χ", "\\psi": "ψ", "\\omega": "ω",
+  "\\Gamma": "Γ", "\\Delta": "Δ", "\\Theta": "Θ", "\\Lambda": "Λ", "\\Xi": "Ξ", "\\Pi": "Π",
+  "\\Sigma": "Σ", "\\Phi": "Φ", "\\Psi": "Ψ", "\\Omega": "Ω",
+  "\\dagger": "†", "\\ddagger": "‡", "\\ast": "*", "\\star": "★", "\\circ": "°", "\\degree": "°",
+  "\\pm": "±", "\\mp": "∓", "\\times": "×", "\\cdot": "·", "\\div": "÷", "\\approx": "≈",
+  "\\sim": "~", "\\simeq": "≃", "\\equiv": "≡", "\\neq": "≠", "\\ne": "≠",
+  "\\leq": "≤", "\\le": "≤", "\\geq": "≥", "\\ge": "≥", "\\ll": "≪", "\\gg": "≫",
+  "\\infty": "∞", "\\rightarrow": "→", "\\to": "→", "\\leftarrow": "←", "\\leftrightarrow": "↔",
+  "\\Rightarrow": "⇒", "\\Leftarrow": "⇐", "\\prime": "′", "\\AA": "Å", "\\angstrom": "Å",
+  "\\micro": "μ", "\\percent": "%", "\\,": " ", "\\;": " ", "\\:": " ", "\\!": "", "\\ ": " "
+};
+
+function latexExprToHtml(expr) {
+  let s = String(expr || "").trim();
+  if (!s) return "";
+  // Unwrap \text{...}, \mathrm{...}, \mathbf{...}, \mathit{...}, \rm{...}
+  s = s.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname|rm|bf)\{([^{}]*)\}/g, "$1");
+  // Replace known LaTeX commands
+  s = s.replace(/\\[a-zA-Z]+|\\[,;:! ]/g, cmd => (cmd in LATEX_SYMBOL_MAP ? LATEX_SYMBOL_MAP[cmd] : cmd));
+  // Convert ^{...} and _{...}
+  s = s.replace(/\^\{([^{}]+)\}/g, (_, inner) => `<sup>${escapeHtml(inner)}</sup>`);
+  s = s.replace(/_\{([^{}]+)\}/g, (_, inner) => `<sub>${escapeHtml(inner)}</sub>`);
+  // Convert single-char ^x and _x (e.g. \sigma_2, K_i, G_q)
+  s = s.replace(/\^([A-Za-z0-9+\-*†‡°′])/g, (_, ch) => `<sup>${escapeHtml(ch)}</sup>`);
+  s = s.replace(/_([A-Za-z0-9+\-*])/g, (_, ch) => `<sub>${escapeHtml(ch)}</sub>`);
+  // Remove leftover stray braces
+  s = s.replace(/[{}]/g, "");
+  return s;
+}
+
+function stripInjectedChunkCritique(mdText) {
+  if (!mdText) return "";
+  let s = String(mdText);
+  // Remove trailing per-chunk critical audit / defense talking points accidentally injected by global rules
+  const cutPatterns = [
+    /\n---+\s*\n+(?:#{1,4}\s*|>?\s*\*\*|【)[^\n]*(?:实验设计的?批判|批判性审视|潜在局限性|Critical\s+(?:Review|Audit)|组会(?:汇报)?答辩|Defense\s+Talking)[\s\S]*$/i,
+    /\n(?:#{2,4}\s*|>\s*\*\*|【)[^\n]*(?:实验设计的?批判|批判性审视|潜在局限性|Critical\s+(?:Review|Audit)|博士生组会答辩|组会汇报答辩|Defense\s+Talking)[\s\S]*$/i,
+  ];
+  for (const re of cutPatterns) {
+    const m = s.match(re);
+    // Only strip if the remaining translated body before it is substantial (>= 180 chars)
+    if (m && m.index >= 180) {
+      s = s.slice(0, m.index).trimEnd();
+    }
+  }
+  return s;
+}
+
 function renderMarkdownWithFigRefs(mdText) {
   if (!mdText) return "";
-  // Use safe placeholders before Markdown parsing so we NEVER double-wrap `<a>` or corrupt `<img alt="Figure 1">`!
+  // Use safe placeholders BEFORE Markdown parsing so `marked` NEVER corrupts `<a>` or splits `$^{1,*}$` with italic `*`!
   const tokens = [];
-  const processed = String(mdText).replace(/\[\[\s*([^\]]+?)\s*\]\]/g, (_, label) => {
+  let processed = String(mdText).replace(/\[\[\s*([^\]]+?)\s*\]\]/g, (_, label) => {
     const idx = tokens.length;
     const href = resolveFigHref(label);
     tokens.push(`<a href="${href}" class="fig-ref">${escapeHtml(label)}</a>`);
-    return `@@SCILIT_FIGREF_${idx}@@`;
+    return `@@SCILIT_TOKEN_${idx}@@`;
+  });
+
+  // Convert inline LaTeX `$...$` (e.g. `$^{1,2,\dagger}$`, `$_{2A}$`, `$\sigma_2$`, `$\text{EC}_{50}$`) cleanly to HTML
+  processed = processed.replace(/(?<!\\)\$([^\$\n]{1,120}?)(?<!\\)\$/g, (full, expr) => {
+    // Keep currency amounts like `$100` untouched if no backslash/caret/underscore/letter-math
+    if (/^\d+(?:[.,]\d+)?$/.test(expr.trim())) return full;
+    const idx = tokens.length;
+    tokens.push(latexExprToHtml(expr));
+    return `@@SCILIT_TOKEN_${idx}@@`;
   });
 
   let html = window.marked ? window.marked.parse(processed) : `<p>${escapeHtml(processed)}</p>`;
-  html = html.replace(/@@SCILIT_FIGREF_(\d+)@@/g, (_, idx) => tokens[Number(idx)] || "");
+  html = html.replace(/@@SCILIT_TOKEN_(\d+)@@/g, (_, idx) => tokens[Number(idx)] || "");
   return html;
 }
 
@@ -1699,6 +1760,7 @@ async function executeTranslationForRecord(paperRecord, { setProg, logBox, signa
       logBox.textContent = previewAnchor + `✓ 已完成该段逐字翻译并通过完整性自检（${chunkZh.length} 字）\n`;
     }
 
+    chunkZh = stripInjectedChunkCritique(chunkZh);
     let chunkHtml = `<section id="trans-chunk-${i}" class="translated-section">${renderMarkdownWithFigRefs(chunkZh)}`;
     if (!Array.isArray(paperRecord.bilingual_pairs)) paperRecord.bilingual_pairs = [];
     paperRecord.bilingual_pairs[i] = { idx: i, en: ck.text || "", zh: chunkZh || "" };
