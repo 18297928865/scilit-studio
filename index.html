@@ -321,9 +321,14 @@
 
       <!-- Tab 2: Annotations List -->
       <div id="pane-annotations" class="assistant-body">
-        <div class="ann-toolbar">
-          <span class="text-muted" style="font-size:0.82rem;">点击任意条目可平滑定位至原文或图上标点</span>
-          <button id="btn-export-notes-md" class="btn btn-outline btn-xs">📥 导出 Markdown</button>
+        <div class="ann-toolbar" style="flex-wrap:wrap;gap:6px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button id="btn-save-annotations" class="btn btn-primary btn-xs" title="立即保存当前全部批注到本地/云端">💾 保存批注</button>
+            <button id="btn-undo-ann" class="btn btn-outline btn-xs" disabled title="撤销上一步批注操作 (Ctrl+Z)">↩ 撤销</button>
+            <button id="btn-redo-ann" class="btn btn-outline btn-xs" disabled title="重做已撤销的批注操作 (Ctrl+Y)">↪ 重做</button>
+            <button id="btn-export-notes-md" class="btn btn-outline btn-xs">📥 导出 MD</button>
+          </div>
+          <span id="ann-save-status" class="text-muted" style="font-size:0.78rem;">点击条目可平滑定位原文或图上标点</span>
         </div>
         <div id="annotations-list" class="annotations-list"></div>
       </div>
@@ -356,26 +361,25 @@
     <button id="ctx-btn-copy" class="ctx-item">📋 复制选中文字</button>
   </div>
 
-  <!-- FLOATING BILINGUAL COMPARISON POPOVER -->
+  <!-- FLOATING BILINGUAL COMPARISON POPOVER (Zero-AI, Paragraph-Level) -->
   <div id="bilingual-popover" class="bilingual-popover hidden">
     <div class="bp-header">
-      <span id="bp-title">🌐 中英对照 · 对应英文原文</span>
+      <span id="bp-title">🌐 段落中英对照 · 对应英文段落</span>
       <div class="bp-actions">
-        <button id="bp-btn-mt-align" class="btn btn-ghost btn-sm" title="使用非 AI 机器翻译即时直译选中句（零 Token）">🌐 零Token直译</button>
-        <button id="bp-btn-ai-align" class="btn btn-ghost btn-sm" title="使用 AI 精准逐句对齐/还原">🎯 AI 精准对齐</button>
+        <button id="bp-btn-mt-align" class="btn btn-ghost btn-sm" title="无本地对照段落时，使用非 AI 机器翻译即时直译整段（零 Token）">🌐 零Token直译整段</button>
         <button id="bp-btn-copy" class="btn btn-ghost btn-sm" title="复制对照内容">📋 复制</button>
         <button id="bp-btn-close" class="modal-close" style="font-size:0.95rem;">✕</button>
       </div>
     </div>
     <div class="bp-body">
       <div class="bp-section">
-        <div class="bp-label" id="bp-src-label">选中中文文段</div>
+        <div class="bp-label" id="bp-src-label">当前中文段落</div>
         <div class="bp-quote" id="bp-src-text"></div>
       </div>
       <div class="bp-section">
         <div class="bp-label-row">
-          <span class="bp-label" id="bp-dst-label">对应英文原文</span>
-          <span class="bp-badge" id="bp-match-badge">本地精准匹配</span>
+          <span class="bp-label" id="bp-dst-label">对应英文段落</span>
+          <span class="bp-badge" id="bp-match-badge">本地段落匹配（零 AI）</span>
         </div>
         <div class="bp-target" id="bp-dst-text"></div>
       </div>

@@ -1780,6 +1780,9 @@ async function openPaperInReader(paperId, preferredLang = null) {
 
   state.currentPaper = paper;
   state.annotations = anns || [];
+  _annUndoStack.length = 0;
+  _annRedoStack.length = 0;
+  updateAnnotationUndoRedoUI();
   state.chatHistory = chat || [];
   state.selectedPaperId = paperId;
   state.readerLang = preferredLang || (isPaperTranslated(paper) ? "zh" : "en");
@@ -2264,9 +2267,10 @@ function bindReaderAndAnnotations() {
   document.getElementById("btn-save-note").addEventListener("click", async () => {
     const noteText = document.getElementById("note-textarea").value.trim();
     if (state.editingAnnId) {
+      pushAnnotationUndoSnapshot();
       const existing = state.annotations.find(a => a.id === state.editingAnnId);
       if (existing) existing.note = noteText;
-      await persistAnnotations();
+      await persistAnnotations(true);
     } else if (state.pendingPin) {
       await addOrUpdateAnnotation({
         id: `pin-${Date.now().toString(36)}`,
@@ -2289,6 +2293,38 @@ function bindReaderAndAnnotations() {
     }
     document.getElementById("modal-note").classList.add("hidden");
     window.getSelection()?.removeAllRanges();
+  });
+
+  // Explicit Save / Undo / Redo buttons for Annotations
+  document.getElementById("btn-save-annotations")?.addEventListener("click", async () => {
+    await persistAnnotations(true);
+  });
+  document.getElementById("btn-undo-ann")?.addEventListener("click", async () => {
+    await undoAnnotations();
+  });
+  document.getElementById("btn-redo-ann")?.addEventListener("click", async () => {
+    await redoAnnotations();
+  });
+
+  // Keyboard shortcuts Ctrl+Z (Undo) / Ctrl+Y or Ctrl+Shift+Z (Redo) in Reader view
+  document.addEventListener("keydown", async e => {
+    const readerView = document.getElementById("view-reader");
+    if (!readerView || !readerView.classList.contains("active")) return;
+    const tag = (e.target?.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || e.target?.isContentEditable) return;
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const key = e.key.toLowerCase();
+    if (key === "z" && !e.shiftKey) {
+      if (_annUndoStack.length > 0) {
+        e.preventDefault();
+        await undoAnnotations();
+      }
+    } else if (key === "y" || (key === "z" && e.shiftKey)) {
+      if (_annRedoStack.length > 0) {
+        e.preventDefault();
+        await redoAnnotations();
+      }
+    }
   });
 
   // Export all annotations to Markdown
@@ -2341,12 +2377,63 @@ function openNoteModalForFigurePin(figStageId, figLabel, xPct, yPct) {
   document.getElementById("note-textarea").focus();
 }
 
-async function addOrUpdateAnnotation(ann) {
-  state.annotations.push(ann);
-  await persistAnnotations();
+const _annUndoStack = [];
+const _annRedoStack = [];
+const MAX_ANN_HISTORY = 50;
+
+function pushAnnotationUndoSnapshot() {
+  _annUndoStack.push(JSON.parse(JSON.stringify(state.annotations || [])));
+  if (_annUndoStack.length > MAX_ANN_HISTORY) _annUndoStack.shift();
+  _annRedoStack.length = 0;
+  updateAnnotationUndoRedoUI();
 }
 
-async function persistAnnotations() {
+function updateAnnotationUndoRedoUI() {
+  const undoBtn = document.getElementById("btn-undo-ann");
+  const redoBtn = document.getElementById("btn-redo-ann");
+  if (undoBtn) {
+    undoBtn.disabled = _annUndoStack.length === 0;
+    undoBtn.title = _annUndoStack.length > 0
+      ? `撤销上一步批注操作（可撤销 ${_annUndoStack.length} 步，快捷键 Ctrl+Z）`
+      : "暂无可撤销的批注操作";
+  }
+  if (redoBtn) {
+    redoBtn.disabled = _annRedoStack.length === 0;
+    redoBtn.title = _annRedoStack.length > 0
+      ? `重做已撤销的批注操作（可重做 ${_annRedoStack.length} 步，快捷键 Ctrl+Y）`
+      : "暂无可重做的批注操作";
+  }
+}
+
+async function undoAnnotations() {
+  if (_annUndoStack.length === 0) return;
+  _annRedoStack.push(JSON.parse(JSON.stringify(state.annotations || [])));
+  state.annotations = _annUndoStack.pop();
+  updateAnnotationUndoRedoUI();
+  await persistAnnotations(false);
+  if (typeof window.showStudioToast === "function") {
+    window.showStudioToast("↩ 已撤销上一步批注操作", "info", 2400);
+  }
+}
+
+async function redoAnnotations() {
+  if (_annRedoStack.length === 0) return;
+  _annUndoStack.push(JSON.parse(JSON.stringify(state.annotations || [])));
+  state.annotations = _annRedoStack.pop();
+  updateAnnotationUndoRedoUI();
+  await persistAnnotations(false);
+  if (typeof window.showStudioToast === "function") {
+    window.showStudioToast("↪ 已重做批注操作", "info", 2400);
+  }
+}
+
+async function addOrUpdateAnnotation(ann) {
+  pushAnnotationUndoSnapshot();
+  state.annotations.push(ann);
+  await persistAnnotations(false);
+}
+
+async function persistAnnotations(explicitSave = false) {
   if (!state.currentPaper) return;
   const pid = state.currentPaper.id;
   await idbPut("annotations", { paper_id: pid, annotations: state.annotations });
@@ -2369,6 +2456,17 @@ async function persistAnnotations() {
   if (window.injectInlineRecheckControls) window.injectInlineRecheckControls();
   renderAnnotationsList();
   renderLibraryTable();
+  updateAnnotationUndoRedoUI();
+
+  const statusEl = document.getElementById("ann-save-status");
+  if (statusEl) {
+    const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    statusEl.style.color = "#059669";
+    statusEl.textContent = `✅ 批注已保存 (${nowStr})`;
+  }
+  if (explicitSave && typeof window.showStudioToast === "function") {
+    window.showStudioToast(`💾 已保存全部 ${state.annotations.length} 条批注！`, "success", 2800);
+  }
 }
 
 function applyAllAnnotationsToDOM() {
@@ -2516,8 +2614,9 @@ function renderAnnotationsList() {
     });
     card.querySelector(".ann-del-btn").addEventListener("click", async e => {
       e.stopPropagation();
+      pushAnnotationUndoSnapshot();
       state.annotations = state.annotations.filter(x => x.id !== ann.id);
-      await persistAnnotations();
+      await persistAnnotations(false);
     });
 
     list.appendChild(card);
@@ -3175,6 +3274,12 @@ function showBilingualPopover(quote, blockEl, anchorX, anchorY) {
     return;
   }
 
+  // Minimum display unit is ALWAYS 1 complete paragraph (zero AI calls!)
+  const blockText = blockEl ? (blockEl.textContent || "").replace(/\s+/g, " ").trim() : "";
+  const cleanQuote = (quote || "").replace(/\s+/g, " ").trim();
+  const srcParagraph = (blockText && blockText.length >= cleanQuote.length) ? blockText : (cleanQuote || blockText);
+  if (!srcParagraph) return;
+
   const pop = document.getElementById("bilingual-popover");
   const titleEl = document.getElementById("bp-title");
   const srcLabel = document.getElementById("bp-src-label");
@@ -3183,38 +3288,50 @@ function showBilingualPopover(quote, blockEl, anchorX, anchorY) {
   const dstText = document.getElementById("bp-dst-text");
   const badgeEl = document.getElementById("bp-match-badge");
 
-  titleEl.textContent = srcLang === "zh" ? "🌐 中英对照 · 英文原文" : "🌐 英中对照 · 中文译文";
-  srcLabel.textContent = srcLang === "zh" ? "选中中文文段" : "选中英文原文";
-  dstLabel.textContent = srcLang === "zh" ? "对应英文原文" : "对应中文译文";
-  srcText.textContent = quote;
+  titleEl.textContent = srcLang === "zh" ? "🌐 段落中英对照 · 英文原段" : "🌐 段落英中对照 · 中文译段";
+  srcLabel.textContent = srcLang === "zh" ? "当前中文段落" : "当前英文段落";
+  dstLabel.textContent = srcLang === "zh" ? "对应英文段落" : "对应中文段落";
 
-  const localHit = findLocalBilingualCounterpart(paper, srcLang, quote, blockEl);
+  // Display full source paragraph; softly highlight the user's selected phrase inside it if shorter
+  if (cleanQuote && cleanQuote.length >= 2 && cleanQuote.length < srcParagraph.length) {
+    const idx = srcParagraph.indexOf(cleanQuote);
+    if (idx >= 0) {
+      srcText.innerHTML =
+        escapeHtml(srcParagraph.slice(0, idx)) +
+        `<mark class="bp-hit-sent">${escapeHtml(srcParagraph.slice(idx, idx + cleanQuote.length))}</mark>` +
+        escapeHtml(srcParagraph.slice(idx + cleanQuote.length));
+    } else {
+      srcText.textContent = srcParagraph;
+    }
+  } else {
+    srcText.textContent = srcParagraph;
+  }
+
+  const localHit = findLocalBilingualCounterpart(paper, srcLang, srcParagraph, blockEl);
   _activeBilingualCtx = {
     paperId: paper.id,
     srcLang,
-    quote,
+    quote: srcParagraph,
+    srcParagraph,
     localMatchedText: localHit?.text || "",
   };
 
   // Position popover safely inside viewport
   pop.classList.remove("hidden");
-  const popW = Math.min(560, window.innerWidth - 28);
+  const popW = Math.min(600, window.innerWidth - 28);
   const left = Math.max(14, Math.min(window.innerWidth - popW - 14, anchorX - popW / 2));
-  const top = Math.max(66, Math.min(window.innerHeight - 360, anchorY + 14));
+  const top = Math.max(66, Math.min(window.innerHeight - 380, anchorY + 14));
   pop.style.left = `${left}px`;
   pop.style.top = `${top}px`;
 
   if (localHit) {
-    badgeEl.textContent = `✅ ${localHit.method}`;
-    dstText.innerHTML = _highlightBestSentence(localHit.text, quote);
-  } else if (window.scilitAI.isConfigured()) {
-    badgeEl.textContent = "⏳ 正在调用 AI 还原对应文段...";
-    runAIBilingualAlign(_activeBilingualCtx);
+    badgeEl.textContent = `✅ ${localHit.method}（零 AI）`;
+    dstText.innerHTML = _highlightBestSentence(localHit.text, cleanQuote || srcParagraph);
   } else {
-    badgeEl.textContent = "⚠️ 暂无本地原文";
+    badgeEl.textContent = "⚠️ 暂无本地对照段落（不调用 AI）";
     dstText.textContent = srcLang === "zh"
-      ? "该历史入库文献未保存英文原文分块。您可以：1) 附加原论文 PDF，或 2) 登录 host / 配置 AI 后点击右上角「🎯 AI 精准对齐」即时还原对应英文原文。"
-      : "未找到对应的中文译文段落，请点击右上角「🎯 AI 精准对齐」即时翻译。";
+      ? "该历史入库文献未保存本地英文原文段落。您可以点击右上角「🌐 零Token直译整段」（非 AI），或在详情栏挂载原论文 PDF 后重新解析。"
+      : "未找到对应的本地中文译文段落，可点击右上角「🌐 零Token直译整段」（非 AI）即时翻译该整段。";
   }
 }
 
@@ -3230,28 +3347,35 @@ function bindBilingualRightClick() {
 
   const hideCtx = () => ctxMenu.classList.add("hidden");
 
-  // Right-click on selected text inside `#reader-article`
+  // Right-click on selected text OR anywhere inside a paragraph inside `#reader-article`
   article.addEventListener("contextmenu", e => {
     const sel = window.getSelection();
-    const quote = sel ? sel.toString().trim() : "";
-    if (!sel || sel.isCollapsed || quote.length < 2 || !article.contains(sel.anchorNode)) {
+    const selQuote = (sel && !sel.isCollapsed && article.contains(sel.anchorNode)) ? sel.toString().trim() : "";
+    let blockEl = null;
+    if (selQuote.length >= 2) {
+      const range = sel.getRangeAt(0);
+      blockEl = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest("[data-block-id]");
+    } else {
+      blockEl = e.target?.closest?.("[data-block-id]");
+    }
+    const paraText = blockEl ? (blockEl.textContent || "").replace(/\s+/g, " ").trim() : "";
+    const quote = selQuote.length >= 2 ? selQuote : paraText;
+    if (!quote || quote.length < 2) {
       hideCtx();
       return;
     }
     e.preventDefault();
     document.getElementById("selection-toolbar")?.classList.add("hidden");
 
-    const range = sel.getRangeAt(0);
-    const blockEl = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest("[data-block-id]");
     ctxSelectionSnap = { quote, blockEl };
     lastClickPos = { x: e.clientX, y: e.clientY };
 
     const translated = isPaperTranslated(state.currentPaper);
     if (state.readerLang === "zh") {
-      ctxBtnBi.textContent = "🌐 显示英文原文（中英对照）";
+      ctxBtnBi.textContent = "🌐 显示英文原段（段落中英对照）";
       ctxBtnBi.disabled = false;
     } else if (translated) {
-      ctxBtnBi.textContent = "🌐 显示中文译文（英中对照）";
+      ctxBtnBi.textContent = "🌐 显示中文译段（段落英中对照）";
       ctxBtnBi.disabled = false;
     } else {
       ctxBtnBi.textContent = "🌐 尚未翻译（点击先全文翻译）";
@@ -3259,7 +3383,7 @@ function bindBilingualRightClick() {
     }
 
     ctxMenu.classList.remove("hidden");
-    const menuW = 240;
+    const menuW = 250;
     const menuH = 160;
     ctxMenu.style.left = `${Math.min(window.innerWidth - menuW - 10, Math.max(8, e.clientX))}px`;
     ctxMenu.style.top = `${Math.min(window.innerHeight - menuH - 10, Math.max(58, e.clientY))}px`;
@@ -3775,7 +3899,7 @@ document.addEventListener("DOMContentLoaded", () => {
     badgeEl.textContent = "⏳ 零 Token 机器直译中...";
     try {
       const isZhSrc = _activeBilingualCtx.srcLang === "zh";
-      const [out] = await window.scilitAI.translateNonAI([_activeBilingualCtx.quote], {
+      const [out] = await window.scilitAI.translateNonAI([_activeBilingualCtx.srcParagraph || _activeBilingualCtx.quote], {
         source: isZhSrc ? "zh-CN" : "en",
         target: isZhSrc ? "en" : "zh-CN",
       });
