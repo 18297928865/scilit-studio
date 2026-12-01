@@ -104,6 +104,15 @@ app.add_middleware(
     expose_headers=["X-Resolved-DOI", "X-PDF-Source", "X-PDF-Source-URL"],
 )
 
+
+@app.middleware("http")
+async def _no_cache_frontend_assets(request: Request, call_next):
+    response = await call_next(request)
+    p = request.url.path.lower()
+    if p == "/" or p.endswith((".html", ".js", ".css")):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
+
 remote_beacon = RemoteBeaconManager(
     root_dir=ROOT_DIR,
     get_host_crypto_fn=auth_store.get_host_crypto_material,

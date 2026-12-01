@@ -2351,7 +2351,10 @@ function renderReaderTOC() {
       if (capEl) {
         const clone = capEl.cloneNode(true);
         clone.querySelectorAll(".supp-verbatim-tag").forEach(tag => tag.remove());
-        capText = (clone.textContent || "").replace(/\s+/g, " ").trim();
+        capText = (clone.textContent || "")
+          .replace(/^(?:Original Caption Preserved|Supplementary Multimedia(?:\s*·\s*Original Caption)?)\s*/i, "")
+          .replace(/\s+/g, " ")
+          .trim();
       }
       if (!capText) {
         capText = el.querySelector("img")?.getAttribute("alt") || el.id;
