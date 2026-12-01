@@ -49,7 +49,7 @@ def get_lan_urls(port: int = 8765) -> list[str]:
         s.connect(("8.8.8.8", 80))
         ip = s.getsockname()[0]
         s.close()
-        if ip and not ip.startswith("127."):
+        if ip and not ip.startswith(("127.", "169.254.", "198.18.", "198.19.")):
             ips.append(ip)
     except Exception:
         pass
@@ -57,7 +57,7 @@ def get_lan_urls(port: int = 8765) -> list[str]:
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             ip = info[4][0]
-            if ip and not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in ips:
+            if ip and not ip.startswith(("127.", "169.254.", "198.18.", "198.19.")) and ip not in ips:
                 ips.append(ip)
     except Exception:
         pass
