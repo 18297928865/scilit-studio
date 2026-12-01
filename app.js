@@ -15,7 +15,9 @@ function getActiveProfile() {
 }
 
 function isServerSessionActive() {
-  return !!(window.scilitAI && window.scilitAI.serverOnline && window.scilitAuth && window.scilitAuth.isLoggedIn() && window.scilitAuth.token);
+  // Requirement: Host user (`host`) stores files in Cloud/Server by default;
+  // Non-Host users store files Locally on their own device by default!
+  return !!(window.scilitAI && window.scilitAI.serverOnline && window.scilitAuth && window.scilitAuth.isHost() && window.scilitAuth.token);
 }
 
 function apiFetch(path, options = {}) {
@@ -34,12 +36,14 @@ function getCollectionsStorageKey() {
 
 function openIDB() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(getProfileDBName(), 1);
+    const req = indexedDB.open(getProfileDBName(), 2);
     req.onupgradeneeded = e => {
       const db = e.target.result;
       if (!db.objectStoreNames.contains("papers")) db.createObjectStore("papers", { keyPath: "id" });
       if (!db.objectStoreNames.contains("annotations")) db.createObjectStore("annotations", { keyPath: "paper_id" });
       if (!db.objectStoreNames.contains("chats")) db.createObjectStore("chats", { keyPath: "paper_id" });
+      if (!db.objectStoreNames.contains("pdf_blobs")) db.createObjectStore("pdf_blobs", { keyPath: "paper_id" });
+      if (!db.objectStoreNames.contains("fs_handles")) db.createObjectStore("fs_handles", { keyPath: "key" });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -217,6 +221,7 @@ function updateAIBadgeUI() {
       profEl.textContent = ai.serverOnline ? "点击登录" : "离线访客（点击登录）";
     }
   }
+  if (window.updateStorageBadgeUI) window.updateStorageBadgeUI();
   const pubSingleBtn = document.getElementById("insp-btn-publish-single");
   if (pubSingleBtn) {
     pubSingleBtn.classList.toggle("hidden", !(ai.serverOnline && ai.ghAvailable && auth && auth.isHost()));
@@ -551,6 +556,8 @@ async function persistMetaUpdate(paperId, updates) {
         body: JSON.stringify(updates)
       });
     } catch (_) {}
+  } else if (localPaper && window.scilitStorage) {
+    await window.scilitStorage.mirrorPaperToLocalDisk(localPaper);
   }
 }
 
@@ -661,13 +668,17 @@ function bindLibraryEvents() {
       let parsed = null;
       if (isServerSessionActive()) {
         const fd = new FormData();
-        fd.append("main_pdf", file);
-        const r = await apiFetch("/api/upload-and-parse", { method: "POST", body: fd });
+        fd.append("pdf_file", file);
+        await apiFetch(`/api/library/${encodeURIComponent(targetId)}/attach-pdf`, { method: "POST", body: fd });
+        const fdParse = new FormData();
+        fdParse.append("main_pdf", file);
+        const r = await apiFetch("/api/upload-and-parse", { method: "POST", body: fdParse });
         if (!r.ok) throw new Error(await r.text());
         parsed = (await r.json()).parsed;
       } else {
         parsed = await window.parsePaperPdfInBrowser({ mainFile: file });
       }
+      if (window.scilitStorage) await window.scilitStorage.savePdfBlob(targetId, file);
       const htmlEn = window.buildEnglishOriginalHtml({
         ...parsed,
         metadata: {
@@ -747,6 +758,7 @@ function bindLibraryEvents() {
     const delId = state.selectedPaperId;
     await idbDelete("papers", delId);
     await idbDelete("annotations", delId);
+    await idbDelete("pdf_blobs", delId);
     if (isServerSessionActive()) {
       try { await apiFetch(`/api/library/${encodeURIComponent(delId)}`, { method: "DELETE" }); } catch (_) {}
     } else {
@@ -1019,10 +1031,14 @@ function bindUploadAndDragDrop() {
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) overlay.classList.add("hidden");
   });
-  window.addEventListener("drop", e => {
+  window.addEventListener("drop", async e => {
     e.preventDefault();
     dragDepth = 0;
     overlay.classList.add("hidden");
+    if (window.hasDroppedDirectory && window.hasDroppedDirectory(e.dataTransfer)) {
+      await window.importDroppedFoldersBatch(e.dataTransfer);
+      return;
+    }
     const files = Array.from(e.dataTransfer?.files || []);
     if (files.length > 0) {
       openUploadModal();
@@ -1134,6 +1150,8 @@ async function saveFullPaperRecord(paperRecord) {
         body: JSON.stringify(paperRecord)
       });
     } catch (_) {}
+  } else if (window.scilitStorage) {
+    await window.scilitStorage.mirrorPaperToLocalDisk(paperRecord);
   }
 }
 
@@ -1350,7 +1368,11 @@ async function ingestStagedFiles(translateMode = "none") {
       ai_context: plainEn.slice(0, 30000)
     };
 
+    const stagedPdfRef = state.stagedMainPdf;
     await saveFullPaperRecord(paperRecord);
+    if (stagedPdfRef && window.scilitStorage) {
+      await window.scilitStorage.savePdfBlob(paperId, stagedPdfRef, paperRecord);
+    }
 
     state.stagedMainPdf = null;
     state.stagedSuppPdfs = [];
@@ -1674,12 +1696,14 @@ async function openPaperInReader(paperId, preferredLang = null) {
 
 function setReaderLanguage(lang) {
   if (!state.currentPaper) return;
-  state.readerLang = lang === "en" ? "en" : "zh";
+  state.readerLang = (lang === "en" || lang === "pdf") ? lang : "zh";
   updateReaderLanguageUI();
   renderReaderArticle();
   renderReaderTOC();
-  applyAllAnnotationsToDOM();
-  if (window.injectInlineRecheckControls) window.injectInlineRecheckControls();
+  if (state.readerLang !== "pdf") {
+    applyAllAnnotationsToDOM();
+    if (window.injectInlineRecheckControls) window.injectInlineRecheckControls();
+  }
 }
 
 function updateReaderLanguageUI() {
@@ -1696,8 +1720,18 @@ function updateReaderLanguageUI() {
 function renderReaderArticle() {
   const article = document.getElementById("reader-article");
   const blankBox = document.getElementById("reader-untranslated-blank");
+  const pdfView = document.getElementById("reader-pdf-view");
   const p = state.currentPaper;
   if (!p) return;
+
+  if (state.readerLang === "pdf") {
+    article.classList.add("hidden");
+    blankBox?.classList.add("hidden");
+    pdfView?.classList.remove("hidden");
+    if (window.renderOriginalPdfInReader) window.renderOriginalPdfInReader(p);
+    return;
+  }
+  pdfView?.classList.add("hidden");
 
   const translated = isPaperTranslated(p);
 
@@ -2221,6 +2255,8 @@ async function persistAnnotations() {
         body: JSON.stringify({ annotations: state.annotations })
       });
     } catch (_) {}
+  } else if (window.scilitStorage && state.currentPaper) {
+    await window.scilitStorage.mirrorPaperToLocalDisk(state.currentPaper);
   }
   const catItem = state.catalog.find(x => x.id === pid);
   if (catItem) catItem.annotation_count = state.annotations.length;
@@ -2553,6 +2589,8 @@ async function persistChatHistory() {
         body: JSON.stringify({ chat_history: state.chatHistory })
       });
     } catch (_) {}
+  } else if (window.scilitStorage && state.currentPaper) {
+    await window.scilitStorage.mirrorPaperToLocalDisk(state.currentPaper);
   }
 }
 

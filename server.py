@@ -25,6 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, FileResponse, JSONResponse, Response
 
 from backend.auth import AuthStore, get_lan_urls
+from backend.cloud_vault import CloudVaultManager
 from backend.ai_providers import (
     PROVIDER_DEFAULTS,
     get_antigravity_connection_info,
@@ -39,6 +40,12 @@ RUNTIME_FILE = os.path.join(ROOT_DIR, ".agy_runtime.json")
 
 os.makedirs(LIBRARY_DIR, exist_ok=True)
 auth_store = AuthStore(ROOT_DIR)
+cloud_vault = CloudVaultManager(LIBRARY_DIR)
+
+
+def _maybe_sync_host_cloud(user: Optional[dict]):
+    if user and user.get("is_host"):
+        cloud_vault.schedule_sync(delay_sec=2.5)
 
 
 async def _run_pdf_worker(payload: dict, binary_stdout: bool = False):
@@ -253,7 +260,27 @@ async def api_status(request: Request):
         },
         "providers": PROVIDER_DEFAULTS,
         "gh_available": gh_ok and is_host,
+        "cloud_vault": cloud_vault.get_status() if is_host else None,
     }
+
+
+@app.get("/api/cloud/status")
+async def api_cloud_status(request: Request):
+    user = _require_user(request)
+    if not user.get("is_host"):
+        raise HTTPException(status_code=403, detail="仅本机特权账号支持私有云端库同步")
+    return cloud_vault.get_status()
+
+
+@app.post("/api/cloud/sync")
+async def api_cloud_sync_now(request: Request, payload: dict = Body(default={})):
+    user = _require_user(request)
+    if not user.get("is_host"):
+        raise HTTPException(status_code=403, detail="仅本机特权账号支持私有云端库同步")
+    st = await cloud_vault.sync_now(pull_first=bool(payload.get("pull_first", True)))
+    if st.get("last_error"):
+        raise HTTPException(status_code=500, detail=st["last_error"])
+    return st
 
 
 @app.post("/api/ai/stream")
@@ -440,6 +467,7 @@ async def api_upload_and_parse(
     with open(raw_json_path, "w", encoding="utf-8") as rf:
         json.dump(parsed, rf, ensure_ascii=False, indent=2)
 
+    _maybe_sync_host_cloud(user)
     return {"paper_id": paper_id, "parsed": parsed}
 
 
@@ -456,6 +484,7 @@ async def api_save_paper(paper_id: str, request: Request, payload: dict = Body(.
     with open(os.path.join(pdir, "paper.json"), "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
     catalog = _rebuild_catalog(lib_dir, prefix)
+    _maybe_sync_host_cloud(user)
     return {"ok": True, "paper_id": paper_id, "catalog_count": len(catalog)}
 
 
@@ -476,6 +505,7 @@ async def api_update_meta(paper_id: str, request: Request, updates: dict = Body(
     with open(pjson, "w", encoding="utf-8") as f:
         json.dump(pdata, f, ensure_ascii=False, indent=2)
     _rebuild_catalog(lib_dir, prefix)
+    _maybe_sync_host_cloud(user)
     return {"ok": True, "paper": pdata}
 
 
@@ -488,6 +518,7 @@ async def api_delete_paper(paper_id: str, request: Request):
     if os.path.isdir(pdir):
         shutil.rmtree(pdir, ignore_errors=True)
     _rebuild_catalog(lib_dir, prefix)
+    _maybe_sync_host_cloud(user)
     return {"ok": True}
 
 
@@ -502,6 +533,7 @@ async def api_save_annotations(paper_id: str, request: Request, payload: dict = 
     with open(os.path.join(pdir, "annotations.json"), "w", encoding="utf-8") as f:
         json.dump(anns, f, ensure_ascii=False, indent=2)
     _rebuild_catalog(lib_dir, prefix)
+    _maybe_sync_host_cloud(user)
     return {"ok": True, "count": len(anns)}
 
 
@@ -514,6 +546,7 @@ async def api_save_chat_history(paper_id: str, request: Request, payload: dict =
     hist = payload.get("chat_history", [])
     with open(os.path.join(pdir, "chat_history.json"), "w", encoding="utf-8") as f:
         json.dump(hist, f, ensure_ascii=False, indent=2)
+    _maybe_sync_host_cloud(user)
     return {"ok": True}
 
 
@@ -546,6 +579,16 @@ async def api_get_recheck_sources(paper_id: str, request: Request):
     }
 
 
+@app.get("/api/library/{paper_id}/pdf")
+async def api_serve_original_pdf(paper_id: str, request: Request):
+    user = _require_user(request)
+    lib_dir = auth_store.get_user_library_dir(user)
+    pdf_path = os.path.join(_safe_join(lib_dir, paper_id), "source.pdf")
+    if not os.path.exists(pdf_path):
+        raise HTTPException(status_code=404, detail="尚未挂载原始 PDF")
+    return FileResponse(pdf_path, media_type="application/pdf", content_disposition_type="inline")
+
+
 @app.post("/api/library/{paper_id}/attach-pdf")
 async def api_attach_pdf_for_recheck(paper_id: str, request: Request, pdf_file: UploadFile = File(...)):
     user = _require_user(request)
@@ -556,6 +599,7 @@ async def api_attach_pdf_for_recheck(paper_id: str, request: Request, pdf_file: 
     with open(pdf_path, "wb") as f:
         f.write(await pdf_file.read())
     res = await _run_pdf_worker({"cmd": "page_count", "pdf_path": pdf_path})
+    _maybe_sync_host_cloud(user)
     return {"ok": True, "page_count": res.get("page_count", 0)}
 
 

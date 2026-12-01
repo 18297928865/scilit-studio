@@ -37,8 +37,13 @@
     </div>
 
     <div class="topbar-right">
-      <button id="btn-open-doi-search" class="btn btn-outline">🔍 按标题 / DOI 添加</button>
-      <button id="btn-open-upload" class="btn btn-primary">📥 拖入/上传 PDF 入库</button>
+      <input type="file" id="folder-batch-input" webkitdirectory directory multiple class="hidden" />
+      <button id="btn-open-doi-search" class="btn btn-outline btn-sm">🔍 标题/DOI</button>
+      <button id="btn-open-folder-import" class="btn btn-outline btn-sm" title="选择任意本地文件夹，自动扫描全部 PDF 并完整保留多级嵌套目录结构入库">📁 文件夹批量入库</button>
+      <button id="btn-open-upload" class="btn btn-primary btn-sm">📥 上传 PDF</button>
+      <button id="btn-open-storage-modal" class="btn btn-outline btn-sm" title="存储位置管理：本机特权用户默认同步私有云端；非本机用户默认存在本地并可指定存放文件夹路径">
+        <span id="storage-mode-label">☁️/💻 存储</span>
+      </button>
       <button id="btn-profile-switch" class="btn btn-outline btn-sm" title="多用户账号密码登录 · 本机特权账号 (host) 支持跨设备查看本机文献并调用本机 Antigravity">
         🔐 账号：<span id="active-profile-name">未登录</span>
       </button>
@@ -91,12 +96,13 @@
         <div class="qd-left">
           <span class="qd-icon">📥</span>
           <div>
-            <strong>拖拽 PDF 到此处即刻入库（提取英文原文、元数据与高清插图，无需等待立即翻译）</strong>
-            <div class="qd-sub">入库后可随时阅读英文原文、做批注或与 AI 对话；也可点击「🔍 按标题/DOI 添加」直接检索元数据，需要中文时再点击「开始全文翻译」</div>
+            <strong>拖拽单篇 PDF 或整个本地嵌套文件夹到此处即刻入库（自动保留多级文件夹层级）</strong>
+            <div class="qd-sub">入库后可随时切换阅读「中文 / 英文 / 原始 PDF」、做批注或与 AI 对话；本机用户默认同步云端，非本机用户默认存本地且可指定存放路径</div>
           </div>
         </div>
-        <div style="display:flex;gap:8px;">
-          <button id="btn-quick-doi" class="btn btn-outline">🔍 标题 / DOI 检索添加</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="btn-quick-doi" class="btn btn-outline">🔍 标题 / DOI 添加</button>
+          <button id="btn-quick-folder-import" class="btn btn-outline">📁 选择文件夹批量入库</button>
           <button id="btn-quick-select-files" class="btn btn-primary">📂 选择 PDF 入库</button>
         </div>
       </div>
@@ -238,6 +244,7 @@
         <div class="lang-segmented" id="reader-lang-switch">
           <button class="lang-seg-btn active" data-lang="zh">🇨🇳 中文</button>
           <button class="lang-seg-btn" data-lang="en">🇬🇧 英文 (Original)</button>
+          <button class="lang-seg-btn" data-lang="pdf">📄 原始 PDF</button>
         </div>
 
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -262,6 +269,9 @@
           </div>
         </div>
       </div>
+
+      <!-- Original PDF Embedded Viewer Mode -->
+      <div id="reader-pdf-view" class="reader-pdf-view hidden"></div>
 
       <article id="reader-article" class="reader-article"></article>
     </main>
@@ -385,7 +395,7 @@
           <div id="modal-drop-area" class="modal-drop-area">
             <input type="file" id="file-input-multi" multiple accept=".pdf,.mp4,.webm,.mov,.avi,.m4v" class="hidden" />
             <div style="font-size:2.2rem;margin-bottom:6px;">📑 + 🎬</div>
-            <p><strong>将文件拖放到此处，或 <span class="link-like" id="trigger-file-select">点击选择文件</span></strong></p>
+            <p><strong>将文件或嵌套文件夹拖放到此处，或 <span class="link-like" id="trigger-file-select">点击选择 PDF 文件</span> · <span class="link-like" id="trigger-folder-select">选择整个本地文件夹批量入库</span></strong></p>
             <p class="text-muted" style="font-size:0.84rem;">
               支持一次选入：<strong>1 份主论文 PDF（必选）</strong> + <strong>多份 Supplementary PDF（可选）</strong> + <strong>多份 Supplementary Movie 视频文件（可选）</strong>
             </p>
@@ -858,6 +868,52 @@
     </div>
   </div>
 
+  <!-- MODAL 9: STORAGE LOCATION & LOCAL DIRECTORY PATH MANAGER -->
+  <div id="modal-storage" class="modal-backdrop hidden">
+    <div class="modal-card modal-md">
+      <div class="modal-header">
+        <h3>💾 文献存储策略与本地路径设置</h3>
+        <button class="modal-close" data-close="modal-storage">✕</button>
+      </div>
+      <div class="modal-body">
+        <!-- Host Cloud Storage Panel -->
+        <div id="storage-host-cloud-panel" class="hidden">
+          <div class="auth-tip-box" style="margin-top:0;">
+            <strong>☁️ 本机特权用户（<code>host</code>）默认存储：私有云端自动同步</strong><br/>
+            您添加的所有论文、原始 PDF、高清插图、高亮批注与对话记录默认存储在服务端并<strong>自动同步备份至您的 GitHub 私有云端库（<code>scilit-cloud-vault</code>）</strong>，超过 90 MB 的大文件会自动分片安全存储，外部公开访客完全不可见。
+          </div>
+          <div id="storage-cloud-status-box" class="graph-stat-summary" style="margin-top:12px;"></div>
+          <div class="modal-footer" style="margin-top:14px;">
+            <button class="btn btn-ghost" data-close="modal-storage">关闭</button>
+            <button id="btn-storage-sync-cloud" class="btn btn-primary">☁️ 立即双向同步云端库</button>
+          </div>
+        </div>
+
+        <!-- Non-Host Local Storage & Custom Path Panel -->
+        <div id="storage-nonhost-local-panel" class="hidden">
+          <div class="auth-tip-box" style="margin-top:0;">
+            <strong>💻 非本机用户默认存储：本地设备存储（支持指定本地存放路径）</strong><br/>
+            您的所有文献、原始 <code>source.pdf</code>、译文与批注默认保存在您自己的电脑本地，不占用他人服务器空间。您可在下方<strong>指定电脑上的任意本地文件夹作为存放路径</strong>，系统将按专题分类嵌套目录自动把真实文件写入该路径！
+          </div>
+
+          <div class="graph-stat-summary" style="margin-top:12px;">
+            <div>📂 当前指定存放目录：<strong id="storage-local-dir-name">未指定磁盘目录（当前保存在浏览器本地 IndexedDB）</strong></div>
+            <div class="text-muted" style="font-size:0.8rem;margin-top:4px;" id="storage-local-dir-hint">
+              支持 Chrome / Edge 桌面浏览器直接授权读写任意本地磁盘文件夹（如 <code>D:\MyPapers\SciLit</code>）。
+            </div>
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
+            <button id="btn-pick-local-storage-dir" class="btn btn-primary">📂 选择 / 更改本地存放文件夹路径</button>
+            <button id="btn-flush-to-local-dir" class="btn btn-outline" disabled>💾 将现有文献同步写入该目录</button>
+            <button id="btn-reload-from-local-dir" class="btn btn-outline" disabled>📥 从该目录读取恢复文献</button>
+          </div>
+          <div id="storage-local-msg" style="margin-top:10px;font-size:0.83rem;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- ===================================================================== -->
   <!-- LIGHTBOX FOR HIGH-RES FIGURE INSPECTION                               -->
   <!-- ===================================================================== -->
@@ -872,6 +928,7 @@
   <script src="./metadata_lookup.js"></script>
   <script src="./app.js"></script>
   <script src="./citation_graph.js"></script>
+  <script src="./storage_and_batch.js"></script>
   <script src="./recheck.js"></script>
 </body>
 </html>

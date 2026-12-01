@@ -3,6 +3,7 @@ __pycache__/
 .agy_runtime.json
 .scilit_users.json
 .scilit_sessions.json
+.scilit_cloud_state.json
 users_data/
 _test_parse/
 _publish_tmp/
