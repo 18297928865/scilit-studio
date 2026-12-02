@@ -1931,27 +1931,51 @@ async function openPaperInReader(paperId, preferredLang = null) {
   let paper = await idbGet("papers", paperId);
   let anns = (await idbGet("annotations", paperId))?.annotations || null;
   let chat = (await idbGet("chats", paperId))?.chat_history || null;
+  let lastFetchErr = "";
 
   if (isServerSessionActive()) {
-    try {
-      const r = await apiFetch(`/api/library/${encodeURIComponent(paperId)}`);
-      if (r.ok) {
-        const d = await r.json();
-        paper = d.paper || paper;
-        if (!anns || (d.annotations && d.annotations.length > anns.length)) anns = d.annotations;
-        if (!chat || (d.chat_history && d.chat_history.length > chat.length)) chat = d.chat_history;
+    // Retry up to 2 times for remote tunnels so transient drops never fail silently
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const r = await apiFetch(`/api/library/${encodeURIComponent(paperId)}`);
+        if (r.ok) {
+          const d = await r.json();
+          if (d.paper) {
+            paper = d.paper;
+            if (!paper.rendered_html && paper.rendered_html_zh) {
+              paper.rendered_html = paper.rendered_html_zh;
+            }
+            // Cache locally in IDB so subsequent opens on this device are instant!
+            try { await idbPut("papers", paper); } catch (_) {}
+          }
+          if (!anns || (d.annotations && d.annotations.length > anns.length)) anns = d.annotations;
+          if (!chat || (d.chat_history && d.chat_history.length > chat.length)) chat = d.chat_history;
+          lastFetchErr = "";
+          break;
+        } else {
+          lastFetchErr = `HTTP ${r.status}`;
+        }
+      } catch (err) {
+        lastFetchErr = err?.message || "网络传输中断";
       }
-    } catch (_) {}
+      if (attempt < 2) await new Promise(res => setTimeout(res, 600));
+    }
   } else if (!paper) {
     const meta = state.catalog.find(x => x.id === paperId);
     if (meta && meta.data_url) {
-      const r = await fetch(`./${meta.data_url}`);
-      if (r.ok) paper = await r.json();
+      try {
+        const url = window.scilitAuth ? window.scilitAuth.assetUrl(meta.data_url) : `./${meta.data_url}`;
+        const r = await fetch(url);
+        if (r.ok) paper = await r.json();
+        else lastFetchErr = `HTTP ${r.status}`;
+      } catch (err) {
+        lastFetchErr = err?.message || "网络错误";
+      }
     }
   }
 
   if (!paper) {
-    alert("无法加载该文献正文数据。");
+    alert(`无法加载该文献正文数据${lastFetchErr ? `（原因：${lastFetchErr}）` : ""}。\n请检查远程连接是否正常或刷新重试。`);
     return;
   }
 

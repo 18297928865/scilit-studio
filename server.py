@@ -23,6 +23,7 @@ from typing import Optional
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, Body, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import StreamingResponse, FileResponse, JSONResponse, Response
 
 from backend.auth import AuthStore, get_lan_urls
@@ -96,6 +97,7 @@ if not os.path.exists(CATALOG_PATH):
         print("Seed import warning:", e)
 
 app = FastAPI(title="SciLit Studio API", version="2.0.0")
+app.add_middleware(GZipMiddleware, minimum_size=512)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -474,8 +476,12 @@ async def api_get_paper(paper_id: str, request: Request):
             chat_history = json.load(cf)
     pdf_file = os.path.join(pdir, "source.pdf")
     pdata["has_pdf"] = os.path.exists(pdf_file) and os.path.getsize(pdf_file) >= 1024
+    # Avoid duplicating rendered_html when identical to rendered_html_zh (halves transfer size over remote tunnels!)
+    resp_paper = dict(pdata)
+    if resp_paper.get("rendered_html_zh") and resp_paper.get("rendered_html") == resp_paper.get("rendered_html_zh"):
+        resp_paper["rendered_html"] = ""
     return {
-        "paper": pdata,
+        "paper": resp_paper,
         "annotations": annotations,
         "chat_history": chat_history,
     }
